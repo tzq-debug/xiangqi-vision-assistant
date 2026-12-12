@@ -64,6 +64,16 @@ class PikafishEngine:
         self.multipv = multipv
         self.proc = None
         self.lock = threading.Lock()
+        self._commands = threading.Lock()
+
+    def stop_search(self):
+        # 不能等 search 的读锁；仍由原搜索线程读完 bestmove 后再启动下一次。
+        with self._commands:
+            try:
+                if self.is_alive():
+                    self._send("stop")
+            except (OSError, ValueError, AttributeError):
+                pass
 
     def start(self):
         # 用绝对路径启动：项目目录含中文时，相对路径会让 Windows 的
@@ -117,9 +127,12 @@ class PikafishEngine:
     def set_position(self, fen):
         self._send(f"position fen {fen}")
 
-    def search(self, movetime_ms=3000):
+    def search(self, movetime_ms=3000, *, cancelled=None):
         with self.lock:
-            self._send(f"go movetime {movetime_ms}")
+            with self._commands:
+                if cancelled is not None and cancelled.is_set():
+                    return None
+                self._send(f"go movetime {movetime_ms}")
             bestmove = None
             legacy_score = None
             iterations = {}

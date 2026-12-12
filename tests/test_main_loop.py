@@ -120,6 +120,7 @@ def _run(cfg_path, grab, engine, tmpdir, iterations, **kwargs):
     return main(
         cfg_path,
         max_iterations=iterations,
+        async_search=kwargs.pop("async_search", False),
         grab=grab,
         sleep=lambda _s: None,
         engine_factory=lambda: engine,
@@ -579,3 +580,97 @@ def test_rebuild_reuses_timer_frames(templates_dir, tmp_path, timer_changes, exp
     assert grab.calls == expected_grabs
     assert states[0]["board"] == list(board)
     assert (states[0]["side"] != states[0]["my_side"]) == timer_changes
+
+
+def test_async_search_does_not_block_capture_or_publish_old_move(templates_dir, tmp_path):
+    start = _render(tmp_path, "open.png", STARTING_BOARD)
+    moved = synth.apply_move_std(STARTING_BOARD, ((6, 0), (5, 0)))
+    after = _render(tmp_path, "after.png", moved)
+    began, stopped = threading.Event(), threading.Event()
+    states = []
+
+    class Slow(FakeEngine):
+        def search(self, movetime_ms):
+            began.set()
+            stopped.wait(3)
+            return super().search(movetime_ms)
+
+        def stop_search(self):
+            stopped.set()
+
+    frames = ScriptedGrab([start, start, after, after, after, after])
+
+    def grab():
+        if frames.calls == 2:
+            assert began.wait(2)
+        return frames()
+
+    summary = _run(_config(tmp_path), grab, Slow(), tmp_path, 6,
+                   async_search=True, on_state=states.append)
+    assert stopped.is_set() and summary["side"] == "b"
+    assert not any(s["move"] for s in states)
+    assert states[-1]["status"] == "waiting"
+
+
+def test_manual_position_pauses_capture_and_returns_live(templates_dir, tmp_path):
+    frame = _render(tmp_path, "open.png", STARTING_BOARD)
+    grab = ScriptedGrab([frame])
+    reset = threading.Event()
+    opts = dict(manual=(STARTING_BOARD, "w"), millis=500, revision=1)
+    states = []
+
+    def observe(state):
+        states.append(state)
+        if state["manual"] and state["status"] == "ready":
+            assert grab.calls == 0
+            opts.update(revision=2, manual=None)
+            reset.set()
+
+    _run(_config(tmp_path), grab, FakeEngine(), tmp_path, 4, controls=opts.copy,
+         on_state=observe, resync_event=reset)
+    assert states[0]["movetime_ms"] == 500
+    assert any(s["manual"] and s["move"] and s["move"]["shot_frame"] is None for s in states)
+    assert states[-1]["status"] == "ready" and not states[-1]["manual"]
+    assert grab.calls == 3
+
+
+def test_invalid_scene_then_board_recovers(templates_dir, tmp_path):
+    start = _render(tmp_path, "open.png", STARTING_BOARD)
+    blank = str(tmp_path / "blank.png")
+    cv2.imwrite(blank, np.zeros_like(cv2.imread(start)))
+    states = []
+    frames = ScriptedGrab([start, start] + [blank] * 22 + [start] * 6)
+    _run(_config(tmp_path), frames, FakeEngine(), tmp_path, 30, on_state=states.append)
+    assert any(s["status"] == "no_board" for s in states)
+    assert not any(s["move"] for s in states if 3 <= s["frames"] <= 24)
+    assert states[-1]["status"] == "ready"
+
+
+def test_switch_live_turn_keeps_tracking(templates_dir, tmp_path):
+    frame = _render(tmp_path, "open.png", STARTING_BOARD)
+    states = []
+    opts = dict(revision=0)
+
+    def observe(state):
+        states.append(state)
+        if state["status"] == "ready":
+            opts.update(revision=1, turn=(list(STARTING_BOARD), "b"))
+
+    _run(_config(tmp_path), ScriptedGrab([frame]), FakeEngine(), tmp_path, 4,
+         controls=opts.copy, on_state=observe)
+    assert states[-1]["status"] == "waiting"
+    assert states[-1]["side"] == "b" and not states[-1]["manual"]
+    assert not states[-1]["move"]
+
+
+def test_waiting_evaluates_once_without_showing_opponent_move(templates_dir, tmp_path):
+    cfg = _config(tmp_path, start_side="b", movetime_ms=3000)
+    frame = _render(tmp_path, "start.png", STARTING_BOARD)
+    states = []
+    engine = FakeEngine(bestmove="b7e7")
+    engine.search = Mock(wraps=engine.search)
+    _run(cfg, ScriptedGrab([frame]), engine, tmp_path, 5,
+         controls=lambda: dict(revision=0), on_state=states.append)
+    engine.search.assert_called_once_with(500)
+    assert all(not s["move"] for s in states)
+    assert [s["opponent_score"] for s in states if s["opponent_score"] is not None] == [42]

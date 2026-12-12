@@ -408,3 +408,85 @@ aside {
     transition: none!important;
   }
 }
+
+.tools .row { min-height:54px; gap:6px; border:0; }
+.tools { padding:0 16px; }
+.tools label { font-size:13px; font-weight:600; }
+#timing { font-size:12px; color:var(--muted); margin:-3px 0 12px; font-variant-numeric:tabular-nums; }
+#timing:empty { display:none; }
+select,dialog button,#edit {
+  font:inherit; color:var(--ink); background:#f4f6ef; padding:7px 10px;
+  border:1px solid var(--line); border-radius:8px; justify-content:center;
+}
+select { cursor:pointer; font-size:13px; }
+#edit,#apply { color:white; background:#175344; font-size:13px; }
+#edit:hover,#apply:hover { background:#246c59; }
+#edit:disabled,dialog button:disabled { opacity:.48; }
+dialog { width:min(780px,96vw); border:0; border-radius:18px; padding:22px;
+  background:var(--paper); color:var(--ink); box-shadow:0 16px 70px #10282040; }
+dialog::backdrop { background:#112c25a8; }
+dialog p { color:var(--muted); font-size:13px; margin:4px 0 16px; }
+#editTitle { font-size:19px; }
+#dismiss { font-size:24px; line-height:1; border:0; background:none; }
+.edit-layout { display:grid; grid-template-columns:minmax(0,1fr) 245px; gap:22px; }
+.edit-board { position:relative; width:min(100%,62vh); align-self:start; justify-self:center; }
+#draft { width:100%; display:block; }
+#squares { position:absolute; inset:.69% .766%; display:grid; grid-template-columns:repeat(9,1fr); grid-template-rows:repeat(10,1fr); }
+#squares button { padding:0; border:0; background:none; border-radius:50%; }
+#squares button:hover { background:#ffffff50; box-shadow:inset 0 0 0 2px var(--good); }
+.palette { display:flex; flex-direction:column; gap:14px; }
+#pieces { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; }
+#pieces button { font:bold 22px KaiTi,serif; padding:7px 0; }
+#pieces .red { color:var(--bad); }
+#pieces button:nth-child(8) { grid-column:1; }
+#pieces .erase { grid-column:1/-1; font:14px system-ui; }
+#pieces button[aria-pressed=true] { background:#d6ebe2; border-color:var(--good); box-shadow:inset 0 0 0 1px var(--good); }
+.palette label { display:flex; align-items:center; justify-content:space-between; }
+.palette .row { gap:8px; }
+.palette .row button { flex:1; }
+#editError { color:var(--bad); font-size:13px; }
+#editError:empty { display:none; }
+#apply { padding:11px; font-size:15px; }
+@media(max-width:680px) {
+  dialog { padding:14px; }
+  .edit-layout { grid-template-columns:1fr; gap:12px; }
+  .edit-board { max-width:40vh; }
+  .palette { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  #pieces { grid-template-columns:repeat(7,1fr); gap:4px; }
+  #pieces,#apply,#editError { grid-column:1/-1; }
+  #pieces button { padding:4px 0; font-size:19px; }
+  .palette .row button { padding:6px 3px; }
+}
+@media(max-width:410px),(min-width:761px) and (max-width:860px) {
+  .tools { padding:0 9px; }
+  .tools select,#edit { font-size:12px; padding:7px 5px; }
+}
+
+.turn-tools { display:flex; align-items:center; gap:10px; }
+#switchTurn { background:none; color:var(--good); font-size:13px; padding:3px; }
+#switchTurn:hover { text-decoration:underline; }
+#switchTurn[hidden],#controlError:empty { display:none; }
+#controlError { color:var(--bad); }
+@media(max-width:410px) {
+  .turn-tools { gap:4px; }
+  #sideInfo,#switchTurn { font-size:11px; }
+  .board-head h2 { font-size:15px; }
+}
+
+.trend { background:var(--paper); border-radius:18px; border:1px solid var(--line); padding:15px 20px 12px; }
+.trend h2 svg { color:var(--good); }
+.ranges { display:flex; gap:2px; padding:3px; background:#eef2eb; border-radius:9px; }
+.ranges button { padding:4px 9px; border-radius:7px; font-size:12px; background:none; color:var(--muted); }
+.ranges [aria-pressed=true] { background:white; color:var(--good); box-shadow:0 1px 4px #183b2820; }
+.trend-info { font-size:12px; color:var(--muted); margin:7px 0 3px; font-variant-numeric:tabular-nums; }
+#pointValue { font-size:17px; }
+.plot { position:relative; }
+#curve { width:100%; display:block; }
+#explore { position:absolute; left:11.25%; top:0; width:86.25%; height:100%; margin:0; opacity:0; cursor:crosshair; }
+.plot:focus-within { outline:2px solid #ae8650; border-radius:6px; }
+#plotEmpty { position:absolute; left:55%; top:50%; transform:translate(-50%,-50%); color:var(--muted); background:var(--paper); padding:3px 10px; font-size:12px; pointer-events:none; }
+.trend-caption { color:var(--muted); font-size:11px; padding:0 2% 0 10%; }
+@media(max-width:380px),(min-width:761px) and (max-width:850px) {
+  .trend { padding:12px; }
+  .ranges button { padding:4px 6px; }
+}

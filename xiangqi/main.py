@@ -33,6 +33,7 @@ import cv2
 import numpy as np
 
 from . import capture
+from .analysis import LatestSearch
 from .board import (
     FILE_COUNT,
     STARTING_BOARD,
@@ -356,6 +357,9 @@ def main(
     movetime_ms=None,
     on_state=None,
     resync_event=None,
+    controls=None,
+    async_search=True,
+    stop_event=None,
 ):
     """主循环。返回运行摘要 dict（供测试/调用方检查）。
 
@@ -382,7 +386,7 @@ def main(
         "frames": 0,
     }
 
-    def push(**kw):
+    def push(*, opponent_score=None, **kw):
         state.update(kw)
         # 帧号/时间戳让界面能判断「后端还在推进」还是真卡了（原来是空操作，
         # 界面永远看到 frames=0，没法区分）。
@@ -391,7 +395,7 @@ def main(
         if on_state is None:
             return
         try:
-            snapshot = dict(state)
+            snapshot = dict(state, opponent_score=opponent_score)
             snapshot["board"] = [row for row in state["board"]] if state["board"] else []
             on_state(snapshot)
         except Exception:  # noqa: BLE001 - UI 推送失败不该影响主循环
@@ -469,19 +473,61 @@ def main(
     last_move_at = None   # 最近一次识别到走子的时刻，用于统计识别后的出建议耗时
     frame_started_at = None
     iterations = 0
+    searches = LatestSearch(engine)
+    default_ms = movetime_ms
+    revision = -1
+    failures = 0
+    recovering = False
+    state.update(manual=False, engine_ms=None, capture_ms=None)
     try:
         while True:
+            if stop_event is not None and stop_event.is_set():
+                summary["quit_reason"] = "stopped"
+                break
             if max_iterations is not None and iterations >= max_iterations:
                 summary["quit_reason"] = "max_iterations"
                 break
             if frame_started_at is not None:
-                remaining = interval - (time.monotonic() - frame_started_at)
+                delay = min(interval, 0.08) if state["manual"] else interval
+                remaining = delay - (time.monotonic() - frame_started_at)
                 if remaining > 0:
                     wait_frame(remaining)
             frame_started_at = time.monotonic()
             iterations += 1
             summary["frames"] = iterations
             guard.tick()
+
+            options = controls() if controls else {}
+            movetime_ms = options.get("millis") or default_ms
+            manual = options.get("manual")
+            if revision != options.get("revision", 0):
+                revision = options.get("revision", 0)
+                searches.cancel()
+                last_fen = None
+                state.update(move=None, engine_ms=None, revision=revision,
+                             manual=bool(manual), movetime_ms=movetime_ms)
+            if manual:
+                board, side = manual
+                fen = board_to_fen(board, side)
+                if last_fen == fen:
+                    push()
+                    continue
+                push(status="thinking", message="正在分析手动局面…", board=board, side=side,
+                     my_side=side, last_move=None, move=None, capture_ms=None)
+                answer = searches.poll(fen, movetime_ms, block=not async_search)
+                if answer is None:
+                    continue
+                result, duration = answer
+                summary["searches"] += 1
+                last_fen = fen
+                move = result.get("bestmove") if result else None
+                if not move or check_engine_move(board, side, move):
+                    push(status="frozen", message="没有可用走法，请检查局面或行棋方。", engine_ms=duration)
+                else:
+                    best, candidates = _choices(board, side, result)
+                    push(status="ready", message="手动分析中，已暂停手机采集。", engine_ms=duration,
+                         move=dict(best, candidates=candidates, analysis_frame=iterations, shot_frame=None))
+                continue
 
             # ---- 采集 ----
             try:
@@ -490,23 +536,33 @@ def main(
                 if img is None:
                     print(f"读取截图失败: {local}（设备是否还在录屏/截图？）")
                     last_fen = None
+                    searches.cancel()
                     push(status="capture_error", message="截图无法读取，正在重新抓取…", move=None)
                     sleep(interval)
                     continue
             except capture.CaptureError as e:
                 print(f"截屏失败: {e}")
                 last_fen = None
+                searches.cancel()
                 push(status="capture_error", message="手机截图采集失败，正在重试…", move=None)
                 if not capture.device_connected(cfg["hdc_path"]):
                     print("提示：hdc 看不到设备，请检查 USB 连接与调试授权。")
                 sleep(interval)
                 continue
 
+            if controls and controls()["revision"] != revision:
+                searches.cancel()
+                continue
             captured_at = time.monotonic()
+            state["capture_ms"] = round((captured_at - frame_started_at) * 1000)
             # ---- 人工请求重新识别（界面上点了「重新识别」按钮）----
             # 程序自己判断不出来的偏差，人来兜底最快：抛掉当前盘面与追踪状态，
             # 下一帧按「重新建盘」的流程整体重识别一遍。
             if resync_event is not None and resync_event.is_set():
+                searches.cancel()
+                failures, recovering = 0, False
+                guard = TrustGuard()
+                mguard.clear()
                 tracker = None
                 last_fen = None
                 last_move_at = None
@@ -541,6 +597,12 @@ def main(
 
             # ---- 开局：识别 + 自动定向，建立可信盘面 ----
             if tracker is None:
+                if recovering:
+                    probe = recognize_board(rect, templates, cell, margin)[0]
+                    if board_problems(probe):
+                        push(status="no_board", message="未检测到完整棋盘，恢复对局后将自动识别。",
+                             board=[], move=None, side=None, last_move=None)
+                        continue
                 # 精修给出的四角仍可能差一两像素：换皮肤后实测「离线 90/90、
                 # 运行时 87/90」，差的就是顶部一行三个子（将+双象）。建盘只有
                 # 一次机会，所以在精修值附近枚举几组微调，取与开局最吻合的。
@@ -610,7 +672,14 @@ def main(
                 problems = board_problems(std)
                 if problems:
                     print(f"警告：识别结果不像一副真棋（{'；'.join(problems)}），可跑 diagnose 看每格分数。")
-                    guard.penalize(f"启动盘面可疑（{'；'.join(problems)}）")
+                    recovering = True
+                    searches.cancel()
+                    push(status="no_board", message="盘面异常：" + "；".join(problems),
+                         board=[], side=None, move=None, last_move=None)
+                    continue
+                recovering = False
+                failures = 0
+                guard = TrustGuard()
                 board = [row[:] for row in std]
                 my_side = resolve_my_side(cfg, flip)
                 # 非开局看谁的头像计时器在跳，判不出再兜底——
@@ -664,6 +733,7 @@ def main(
                     last_fen = None
                     print(f"网格精修补成功（修正四角: {[[round(x), round(y)] for x, y in corners]}），按新网格重建盘面。")
                     tracker = None
+                    searches.cancel()
                     push(status="starting", message="正在按新网格重新识别盘面…",
                          board=[], side=None, move=None, last_move=None)
                     continue
@@ -674,6 +744,15 @@ def main(
             if debug:
                 print(f"[帧 {iterations}] {event.kind} {event.detail if event.kind != 'moved' else event.moves}")
 
+            if event.kind == "unstable":
+                searches.cancel()
+                last_fen = None
+                push(status="unstable", message="画面变动中，正在确认落子…", move=None)
+                continue
+            turn_request = options.get("turn")
+            if turn_request and event.kind == "idle" and tracker.board == turn_request[0]:
+                tracker.side_to_move = turn_request[1]
+                last_fen = None
             last_move = state["last_move"]
             if event.kind == "moved":
                 for piece, src, dst in event.moves:
@@ -709,24 +788,58 @@ def main(
 
             elif event.kind == "need_resync":
                 res = _resync_once(tracker, rect, templates, cell, margin, summary, mguard=mguard)
-                if res is None or res.kind not in ("resynced", "moved"):
-                    guard.penalize("追踪失联")
+                if res is None or res.kind not in ("resynced", "moved", "settled"):
+                    failures += 1
+                    searches.cancel()
+                    last_fen = None
+                    if failures >= 3:
+                        tracker = None
+                        recovering = True
+                        mguard.clear()
+                        push(status="no_board", message="追踪中断，等待完整棋盘…",
+                             board=[], side=None, move=None, last_move=None)
+                    else:
+                        push(status="unstable", message="正在重新核对棋盘…", move=None)
+                    continue
 
             elif event.kind == "settled" and debug:
                 print(f"[帧 {iterations}] 纯噪声已吸收为新基准（候选 {event.detail.get('candidates')} 格）")
 
             # ---- 轮到我方且局面未算过：算棋 ----
+            failures = 0
+            if not guard.ok:
+                searches.cancel()
             position_state = dict(board=tracker.board, side=tracker.side_to_move, last_move=last_move)
+            fen = board_to_fen(tracker.board, tracker.side_to_move)
             if tracker.side_to_move != my_side:
-                last_fen = None
+                # 对方回合只取局势分，不发布建议；新画面可随时打断搜索。
+                score = None
+                if controls and guard.ok and fen_is_sane(fen) and fen != last_fen:
+                    budget = min(movetime_ms, 500)
+                    if not searches.busy(fen, budget):
+                        checked = recognize_board(rect, templates, cell, margin)[0]
+                        checked, _ = sanitize_positions(flip_board(checked) if tracker.flip else checked, strict=True)
+                        if not _board_diff(tracker.board, checked):
+                            answer = searches.poll(fen, budget, block=not async_search)
+                            if answer is not None:
+                                analysis, _ = answer
+                                last_fen = fen
+                                if analysis and not check_engine_move(checked, tracker.side_to_move, analysis.get("bestmove")):
+                                    score = analysis.get("score")
+                        else:
+                            searches.cancel()
+                elif not guard.ok:
+                    last_fen = None
                 push(status="waiting", message=f"等待{side_names(tracker.side_to_move)}方走子",
-                     move=None, **position_state)
+                     move=None, opponent_score=score, **position_state)
             else:
-                fen = board_to_fen(tracker.board, tracker.side_to_move)
                 if not guard.ok:
                     last_fen = None
                     _freeze_notice(guard.reason, img, out_path, notify=push, **position_state)
                 elif fen != last_fen:
+                    if searches.busy(fen, movetime_ms):
+                        push()
+                        continue
                     push(status="thinking", message=f"轮到我方（{side_names(my_side)}），正在算棋…",
                          move=None, **position_state)
                     if not fen_is_sane(fen):
@@ -746,6 +859,7 @@ def main(
                         verify, _ = sanitize_positions(verify, strict=True)
                         diff = _board_diff(tracker.board, verify)
                         if diff:
+                            searches.cancel()
                             for r, f, a, b in diff[:5]:
                                 print(f"  复核差异 ({r},{f}): 追踪 {a!r} → 重识别 {b!r}")
                             jump = material_jump(tracker.board, verify)
@@ -769,7 +883,11 @@ def main(
                             _freeze_notice(f"追踪盘面与重识别差 {len(diff)} 格", img, out_path,
                                            notify=push, board=tracker.board, side=tracker.side_to_move)
                             continue
-                        result = _engine_search(engine, fen, movetime_ms)
+                        answer = searches.poll(fen, movetime_ms, block=not async_search)
+                        if answer is None:
+                            continue
+                        result, duration = answer
+                        state["engine_ms"] = duration
                         summary["searches"] += 1
                         move = result.get("bestmove") if result else None
                         reason = (
@@ -786,17 +904,7 @@ def main(
                                 push(status="frozen", message=f"暂不给出建议：{reason}", move=None)
                         else:
                             last_fen = fen
-                            best = describe_engine_move(tracker.board, move, result.get("score"))
-                            candidates = []
-                            seen = {move}
-                            for line in result.get("candidates", []):
-                                option = line["move"]
-                                if option in seen or check_engine_move(tracker.board, tracker.side_to_move, option):
-                                    continue
-                                candidates.append(describe_engine_move(tracker.board, option, line["score"]))
-                                if len(candidates) == 2:
-                                    break
-                                seen.add(option)
+                            best, candidates = _choices(tracker.board, tracker.side_to_move, result)
                             chinese = best["chinese"]
                             spend = "" if last_move_at is None else f"  [识别走子后 {time.monotonic() - last_move_at:.2f}s]"
                             print(f"[{_clock()}] 我方最佳走法: {chinese}  ({move})  评估: {_score_text(result.get('score'))}{spend}")
@@ -833,6 +941,7 @@ def main(
             summary["side"] = tracker.side_to_move
         if view is not None:
             view.close()
+        searches.close()
         engine.quit()
         print(
             f"[{_clock()}] 监控结束，运行 {_elapsed(time.time() - _RUN_STARTED)}："
@@ -1012,20 +1121,20 @@ def _resync_once(tracker, rect, templates, cell, margin, summary,
     return res
 
 
-def _engine_search(engine, fen, movetime_ms):
-    """算棋，引擎崩溃时重启重试一次。"""
-    try:
-        engine.set_position(fen)
-        return engine.search(movetime_ms)
-    except Exception as e:  # noqa: BLE001 - 引擎任何异常都尝试重启一次
-        print(f"引擎通信失败（{e}），尝试重启引擎…")
-        try:
-            engine.restart()
-            engine.set_position(fen)
-            return engine.search(movetime_ms)
-        except Exception as e2:  # noqa: BLE001
-            print(f"引擎重启后仍失败: {e2}")
-            return None
+def _choices(board, side, result):
+    move = result["bestmove"]
+    best = describe_engine_move(board, move, result.get("score"))
+    candidates = []
+    seen = {move}
+    for line in result.get("candidates", []):
+        option = line["move"]
+        if option in seen or check_engine_move(board, side, option):
+            continue
+        candidates.append(describe_engine_move(board, option, line["score"]))
+        seen.add(option)
+        if len(candidates) == 2:
+            break
+    return best, candidates
 
 
 def _cli(argv=None):

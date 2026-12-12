@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>象棋视觉助手</title>
-<link rel="stylesheet" href="/static/style.css?v=8">
+<link rel="stylesheet" href="/static/style.css?v=10">
 </head>
 <body>
 <header><div class="bar">
@@ -17,7 +17,8 @@
 </div></header>
 <main>
   <section class="board-area">
-    <div class="row board-head"><h2>实时棋盘</h2><span id="sideInfo">正在连接手机</span></div>
+    <div class="row board-head"><h2 id="boardTitle">实时棋盘</h2><div class="turn-tools"><span id="sideInfo">正在连接手机</span>
+        <button id="switchTurn" hidden title="纠正当前行棋方，继续追踪手机">切换行棋方</button></div></div>
     <div class="frame">
       <svg id="board" viewBox="-0.57 -0.57 9.14 10.14" role="img" aria-label="当前象棋盘面"></svg>
       <span id="overlay">正在建立盘面…</span>
@@ -49,6 +50,34 @@
         <div class="row scale"><span>劣势</span><span>均势</span><span>优势</span></div>
       </section>
     </section>
+    <section class="trend" id="trend" aria-labelledby="trendTitle">
+      <div class="row">
+        <h2 id="trendTitle"><svg viewBox="0 0 24 24"><path d="M2 18l6-8 5 4L22 4m-6 0h6v6"/></svg>实时局势</h2>
+        <div class="ranges" aria-label="显示范围">
+          <button id="recent" aria-pressed="true">近 20 局面</button>
+          <button id="whole" aria-pressed="false">全部</button>
+        </div>
+      </div>
+      <div class="row trend-info"><span id="pointLabel">我方视角</span><strong id="pointValue">—</strong></div>
+      <div class="plot">
+        <svg id="curve" viewBox="0 0 320 100" aria-hidden="true"></svg>
+        <input id="explore" aria-label="查看历史局面评分" type="range" min="0" max="1" value="1" disabled>
+        <span id="plotEmpty">等待首次评估</span>
+      </div>
+      <div class="row trend-caption"><span id="pointFirst"></span><span id="trendNote">绿为优势，红为劣势</span><span id="pointLast"></span></div>
+    </section>
+    <section class="records tools">
+      <div class="row">
+        <label for="speed">思考时间</label>
+        <select id="speed">
+          <option value="200">极速 · 0.2 秒</option><option value="500">快速 · 0.5 秒</option>
+          <option value="1200" selected>均衡 · 1.2 秒</option><option value="3000">深度 · 3 秒</option>
+          <option value="8000">复盘 · 8 秒</option>
+        </select>
+        <button id="edit">调整棋局</button>
+      </div>
+      <div id="timing"></div>
+    </section>
     <section class="records">
       <div class="row"><h2><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>最近走子</h2>
         <div><b id="lastMove">—</b><small id="lastMoveMeta"></small></div>
@@ -58,8 +87,23 @@
         <small id="shotEmpty">暂无截图</small>
       </div>
     </section>
+    <div id="controlError" role="alert"></div>
     <div id="hintText" role="status"></div>
   </aside>
 </main>
-<script src="/static/app.js?v=8"></script>
+<dialog id="editor" aria-labelledby="editTitle">
+  <div class="row"><h2 id="editTitle">调整棋局</h2><button id="dismiss" aria-label="关闭">×</button></div>
+  <p>先选棋子，再点棋盘放置。红方在下，保存后暂停实时采集。</p>
+  <div class="edit-layout">
+    <div class="edit-board"><svg id="draft" viewBox="-0.57 -0.57 9.14 10.14" aria-hidden="true"></svg><div id="squares"></div></div>
+    <div class="palette">
+      <div id="pieces"></div>
+      <div class="row"><button id="undo">撤销</button><button id="initial">开局</button></div>
+      <label>行棋方<select id="turn"><option value="w">红方</option><option value="b">黑方</option></select></label>
+      <div id="editError" role="alert"></div>
+      <button id="apply">分析此局</button>
+    </div>
+  </div>
+</dialog>
+<script src="/static/app.js?v=10"></script>
 </body></html>

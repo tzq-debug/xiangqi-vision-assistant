@@ -87,7 +87,9 @@ function boardSVG(board, move) {
 function setStatus(st) {
   const pill = el("statusPill");
   const map = {
-    starting: ["启动中", ""],
+    starting: ["识别中", ""],
+    unstable: ["核对中", "waiting"],
+    no_board: ["等待棋盘", "frozen"],
     waiting: ["等待对方", "waiting"],
     ready: ["轮到我方", "ready"],
     thinking: ["正在算棋", "ready"],
@@ -96,7 +98,26 @@ function setStatus(st) {
     error: ["异常", "error"],
   };
   const [text, cls] = map[st.status] || ["运行中", ""];
-  pill.textContent = text;
+  pill.textContent = st.manual && st.status === "ready" ? "分析完成" : text;
+  el("boardTitle").textContent = st.manual ? "手动分析" : "实时棋盘";
+  if (!el("resyncBtn").disabled) el("resyncText").textContent = st.manual ? "返回实时" : "重新识别";
+  const speed = el("speed");
+  if (st.movetime_ms && !speed.disabled) {
+    const ms = String(st.movetime_ms);
+    if (![...speed.options].some(o => o.value === ms)) {
+      speed.add(new Option("配置 · " + ms / 1000 + " 秒", ms));
+    }
+    speed.value = ms;
+  }
+  const metrics = [];
+  if (st.capture_ms != null) metrics.push("采集 " + st.capture_ms + " ms");
+  if (st.move && st.engine_ms != null) metrics.push("引擎 " + st.engine_ms + " ms");
+  el("timing").textContent = metrics.join("　·　");
+  const active = ["ready", "thinking", "waiting", "frozen"].includes(st.status);
+  el("switchTurn").hidden = st.manual || !st.side || !active;
+  const standalone = ["capture_error", "no_board"].includes(st.status);
+  el("edit").disabled = !standalone && (!active || !st.board?.length);
+  el("edit").textContent = standalone && !st.board?.length ? "手动摆棋" : "调整棋局";
   pill.className = "status-pill " + cls;
   // 带上「多久前更新」，卡住时一眼能看出来后端是停了还是只是没新数据
   const age = st.updated_at ? Math.max(0, Math.round(Date.now() / 1000 - st.updated_at)) : null;
@@ -104,11 +125,15 @@ function setStatus(st) {
   const overlay = el("overlay");
   overlay.hidden = Boolean(st.board?.length);
   overlay.textContent = st.status === "error" ? "连接异常" : st.status === "capture_error" ? "等待手机截图" : "正在识别棋盘…";
+  if (st.status === "no_board") overlay.textContent = "等待完整棋盘";
   if (age !== null && age > 15 && st.status !== "error") {
     pill.textContent = "后端无响应";
     pill.className = "status-pill error";
   }
   el("hintText").textContent = st.message || "";
+  if (st.manual && st.status === "ready") {
+    el("hintText").textContent = "手机采集已暂停。点击「返回实时」重新识别手机棋盘。";
+  }
 }
 
 function fmtScore(move) {
@@ -118,6 +143,98 @@ function fmtScore(move) {
   if (s <= -99000) return "被绝杀";
   const v = s / 100;
   return (v > 0 ? "+" : "") + v.toFixed(2);
+}
+
+// 横轴是本次追踪中确认的局面序号。未完成搜索的局面保留空隙。
+let allPoints = false, trendKey = "";
+const explore = el("explore");
+
+function renderTrend(st) {
+  el("trend").hidden = Boolean(st.manual);
+  if (st.manual || !st.trend) return;
+  const points = allPoints ? st.trend : st.trend.slice(-20);
+  const key = JSON.stringify([st.trend_player, points, allPoints]);
+  if (key === trendKey) return;
+  trendKey = key;
+  const trendSide = SIDE_NAME[st.trend_player] || "我方";
+  const n = points.length;
+  const scores = points.filter(p => p.score != null);
+  const max = Math.max(100, ...scores.map(p => Math.min(Math.abs(p.score), 1000)));
+  const limit = [100, 200, 300, 500, 1000].find(v => max <= v);
+  const x = i => n < 2 ? 174 : 36 + i * 276 / (n - 1);
+  const y = v => 50 - Math.max(-1, Math.min(1, v / limit)) * 41;
+  const parts = [`<defs>
+    <clipPath id="above"><rect width="320" height="50"/></clipPath>
+    <clipPath id="below"><rect y="50" width="320" height="50"/></clipPath>
+  </defs>`];
+  for (const v of [limit, 0, -limit]) {
+    const tick = (v > 0 ? "+" : "") + v / 100;
+    parts.push(`<text x="26" y="${y(v)+3.5}" text-anchor="end" font-size="11" fill="#657970">${tick}</text>
+      <path d="M36 ${y(v)}H312" stroke="${v ? "#dee6dd" : "#94a89d"}" stroke-dasharray="${v ? "3 4" : "0"}"/>`);
+  }
+  let line = "", area = "";
+  points.forEach((p,i) => {
+    if (p.score == null) return;
+    const start = points[i-1]?.score == null;
+    const end = points[i+1]?.score == null;
+    const coord = x(i) + " " + y(p.score);
+    line += (start ? "M" : "L") + coord;
+    area += (start ? "M" + x(i) + " 50L" : "L") + coord + (end ? "L" + x(i) + " 50Z" : "");
+  });
+  for (const [clip,color] of [["above","var(--good)"],["below","var(--bad)"]]) {
+    parts.push(`<g clip-path="url(#${clip})"><path d="${area}" fill="${color}" opacity=".11"/>
+      <path d="${line}" stroke="${color}" fill="none" stroke-width="2.3" stroke-linejoin="round"/></g>`);
+  }
+  points.forEach((p,i) => {
+    if (p.score == null) return;
+    if (n <= 25 || i === n-1 || points[i-1]?.score == null || points[i+1]?.score == null) {
+      parts.push(`<circle cx="${x(i)}" cy="${y(p.score)}" r="2.8" fill="${p.score < 0 ? "var(--bad)" : "var(--good)"}" stroke="white"/>`);
+    }
+  });
+  parts.push('<path id="guide" stroke="#7a8d83" stroke-dasharray="3 3"/><circle id="focusPoint" r="4.5" stroke="white" stroke-width="1.5"/>');
+  el("curve").innerHTML = parts.join("");
+  explore.disabled = n < 2;
+  explore.max = Math.max(1, n-1);
+  el("plotEmpty").hidden = scores.length > 0;
+  el("pointFirst").textContent = n > 1 ? "#" + points[0].index : "";
+  el("pointLast").textContent = n > 1 ? "#" + points[n-1].index : "";
+  el("trendNote").textContent = scores.length < n ? "断点表示暂无评分" : limit === 1000 ? "超出 ±10 按边界显示" : "绿为优势，红为劣势";
+  function inspect(index) {
+    const p = points[index];
+    explore.value = index;
+    const label = p ? `${trendSide}视角 · #${p.index} · ${SIDE_NAME[p.side]}行棋` : "我方视角";
+    const value = p?.score == null ? "—" : fmtScore(p);
+    el("pointLabel").textContent = label;
+    el("pointValue").textContent = value;
+    el("pointValue").className = p?.score == null ? "" : p.score < 0 ? "bad" : "good";
+    explore.setAttribute("aria-valuetext", label + " " + value);
+    el("guide").setAttribute("d", p && scores.length ? `M${x(index)} 5V95` : "");
+    const dot = el("focusPoint");
+    dot.style.display = p?.score == null ? "none" : "";
+    if (p?.score != null) {
+      dot.setAttribute("cx", x(index));
+      dot.setAttribute("cy", y(p.score));
+      dot.setAttribute("fill", p.score < 0 ? "var(--bad)" : "var(--good)");
+    }
+  }
+  const latest = () => inspect(Math.max(0, n - 1));
+  explore.oninput = () => inspect(Number(explore.value));
+  explore.onpointermove = e => {
+    if (e.pointerType !== "mouse" || n < 2) return;
+    const bounds = explore.getBoundingClientRect();
+    inspect(Math.max(0, Math.min(n-1, Math.round((e.clientX-bounds.left) / bounds.width * (n-1)))));
+  };
+  explore.onpointerleave = e => { if (e.pointerType === "mouse") latest(); };
+  explore.onblur = latest;
+  latest();
+}
+for (const id of ["recent", "whole"]) {
+  el(id).onclick = () => {
+    allPoints = id === "whole";
+    el("recent").setAttribute("aria-pressed", String(!allPoints));
+    el("whole").setAttribute("aria-pressed", String(allPoints));
+    renderTrend(currentState);
+  };
 }
 
 function renderEval(move) {
@@ -237,6 +354,7 @@ function render(st) {
     st = { ...st, move: null };
   }
   setStatus(st);
+  renderTrend(st);
   const selectedMove = renderChoices(st.move);
   const view = orientForViewer(st.board, selectedMove, st.my_side);
   const key = JSON.stringify([view.board, view.move?.from, view.move?.to]);
@@ -253,13 +371,17 @@ function render(st) {
     ? `${st.move.uci}　评估 ${fmtScore(st.move)}`
     : ({
         waiting: "等对方走子",
+        no_board: "恢复对局后自动识别",
+        unstable: "确认落子中…",
         frozen: "建议暂缓",
         capture_error: "等待手机截图",
         thinking: "正在算棋…",
       }[st.status] || "等待建议");
 
   el("evalLabel").textContent = selectedCandidate ? selectedMove.chinese + " · 我方评估" : "局面评估 · 我方";
-  renderEval(selectedMove);
+  const lastPoint = st.trend?.at(-1);
+  const waitingScore = st.status === "waiting" && lastPoint?.side === st.side ? lastPoint : null;
+  renderEval(selectedMove || waitingScore);
   renderShot(st);
 
   const last = st.last_move;
@@ -268,7 +390,7 @@ function render(st) {
     ? `${last.piece || ""} ${(last.from || []).join(",")} → ${(last.to || []).join(",")}`
     : "";
 
-  el("sideInfo").textContent = st.my_side
+  el("sideInfo").textContent = st.manual ? SIDE_NAME[st.side] + "行棋 · 已暂停采集" : st.my_side
     ? `我方 ${SIDE_NAME[st.my_side]}　轮 ${SIDE_NAME[st.side] || "—"}`
     : "—";
 }
@@ -283,7 +405,8 @@ function finishReset() {
   clearTimeout(resetTimer);
   fastPoll = null;
   el("resyncBtn").disabled = false;
-  el("resyncText").textContent = "重新识别";
+  el("speed").disabled = false;
+  el("resyncText").textContent = currentState?.manual ? "返回实时" : "重新识别";
 }
 
 async function fetchState() {
@@ -314,8 +437,10 @@ function tick() {
 // 「重新识别」：程序自己判断不出的偏差，由人点一下兜底
 el("resyncBtn").addEventListener("click", async () => {
   generation++;
+  el("controlError").textContent = "";
   posting = true;
   el("resyncBtn").disabled = true;
+  el("speed").disabled = true;
   el("resyncText").textContent = "识别中…";
   render({ status: "starting", message: "正在重新识别盘面…" });
   try {
@@ -342,3 +467,90 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) tick();
 });
 window.addEventListener("focus", tick);
+
+
+// 手动分析使用标准坐标，后台轮询只刷新实时区，不改动正在编辑的副本。
+const editor = el("editor");
+const startBoard = ["rnbakabnr","         "," c     c ","p p p p p","         ",
+                    "         ","P P P P P"," C     C ","         ","RNBAKABNR"];
+let draft, historyBoards, brush = " ";
+function paint() {
+  el("draft").innerHTML = boardSVG(draft, null);
+  el("undo").disabled = !historyBoards.length;
+  el("editError").textContent = "";
+  [...el("squares").children].forEach((button, i) => {
+    const r = Math.floor(i / 9), f = i % 9;
+    const ch = draft[r][f];
+    const name = ch === " " ? "空" : (ch === ch.toUpperCase() ? "红" : "黑") + PIECE_CHAR[ch];
+    button.setAttribute("aria-label", `${r+1}行${f+1}列 ${name}`);
+  });
+}
+function choose(ch) {
+  brush = ch;
+  for (const b of el("pieces").children) b.setAttribute("aria-pressed", String(b.value === ch));
+}
+for (const ch of "KABNRCPkabnrcp ") {
+  const b = document.createElement("button");
+  b.value = ch;
+  b.textContent = PIECE_CHAR[ch] || "擦除";
+  b.className = ch === " " ? "erase" : ch === ch.toUpperCase() ? "red" : "black";
+  b.onclick = () => choose(ch);
+  el("pieces").append(b);
+}
+for (let i = 0; i < 90; i++) {
+  const b = document.createElement("button");
+  b.onclick = () => {
+    const r = Math.floor(i / 9), f = i % 9;
+    if (draft[r][f] === brush) return;
+    historyBoards.push([...draft]);
+    draft[r] = draft[r].slice(0,f) + brush + draft[r].slice(f+1);
+    paint();
+  };
+  el("squares").append(b);
+}
+el("edit").onclick = () => {
+  draft = currentState.board?.length ? [...currentState.board] : [...startBoard];
+  historyBoards = [];
+  el("turn").value = currentState.side || "w";
+  choose(" ");
+  paint();
+  editor.showModal();
+};
+el("dismiss").onclick = () => editor.close();
+el("undo").onclick = () => { draft = historyBoards.pop(); paint(); };
+el("initial").onclick = () => { historyBoards.push(draft); draft = [...startBoard]; paint(); };
+async function change(path, data) {
+  generation++;
+  el("controlError").textContent = "";
+  posting = true;
+  el("switchTurn").disabled = el("speed").disabled = el("apply").disabled = el("resyncBtn").disabled = true;
+  try {
+    const res = await fetch("/api/" + path, {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(data), signal:AbortSignal.timeout(5000)});
+    if (!res.ok) {
+      const message = (await res.json()).detail;
+      throw new Error(typeof message === "string" ? message : "参数有误，请检查后再试");
+    }
+    if (path === "position") editor.close();
+    render({...currentState, move:null, status:"starting", message:"正在应用更改…"});
+  } finally {
+    posting = false;
+    el("switchTurn").disabled = el("speed").disabled = el("apply").disabled = el("resyncBtn").disabled = false;
+    if (pendingTick) await pendingTick;
+    await tick();
+  }
+}
+el("apply").onclick = async () => {
+  try { await change("position", {board:draft, side:el("turn").value}); }
+  catch (e) { el("editError").textContent = e.message; }
+};
+el("speed").onchange = async () => {
+  try { await change("settings", {millis:Number(el("speed").value)}); }
+  catch (e) { el("controlError").textContent = e.message; }
+};
+
+el("switchTurn").onclick = async () => {
+  const {board, side} = currentState;
+  try { await change("turn", {board, side:side === "w" ? "b" : "w"}); }
+  catch (e) { el("controlError").textContent = e.message; }
+};
