@@ -1,4 +1,6 @@
 opencv-python
 numpy
 Pillow
+fastapi
+uvicorn
 pytest

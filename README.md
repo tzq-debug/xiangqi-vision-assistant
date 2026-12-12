@@ -45,9 +45,8 @@ Pikafish 发布页下载对应平台包即可，权重放项目根目录、文�
 ## 两种用法
 
 **图形界面（推荐）**：双击项目根目录的 `start_web.bat`，会自动起本地服务并打开浏览器。
-左边是重绘的棋盘（我方永远在下方，执黑时自动翻转），右边是最佳走法、局面评估条、
-手机原图（带箭头）和最近走子。右上角有「重新识别」按钮，界面与手机画面对不上时点一下，
-程序会丢弃当前盘面重新识别整盘。
+左边是重绘的棋盘（执黑时自动翻转），右边显示最佳走法和最多两条带评分的候选走法。
+点击走法可切换棋盘箭头和评估条。手机截图始终标注最佳走法。界面和手机画面对不上时，可点右上角的「重新识别」。
 
 **命令行**：`python -m xiangqi.main --debug`，只往 `bestmove.png` 写箭头图，适合调试。
 
@@ -74,7 +73,7 @@ python -m xiangqi.main --debug
 常用参数：
 
 ```bash
-python -m xiangqi.main --movetime 8000     # 引擎思考 8 秒（默认 5000）
+python -m xiangqi.main --movetime 8000     # 引擎思考 8 秒（默认 1200 毫秒）
 python -m xiangqi.main --interval 0.3      # 轮询间隔
 python -m xiangqi.main --show              # 开实时窗口（tkinter）
 python -m xiangqi.main --debug             # 打印每帧追踪细节
@@ -94,6 +93,7 @@ python -m xiangqi.main --debug             # 打印每帧追踪细节
 | `templates_dir` | 棋子模板目录 |
 | `engine_path` | 引擎路径，支持相对项目根目录 |
 | `movetime_ms` | 每步思考毫秒数 |
+| `poll_interval` | 两次抓屏开始之间的最短秒数（默认 0.4） |
 | `engine_threads` / `engine_hash_mb` | 引擎线程数与置换表大小 |
 | `flip_board` | 强制翻转棋盘（自动定向失灵时兜底） |
 | `remote_path` / `local_path` | 设备端与本地截图路径 |

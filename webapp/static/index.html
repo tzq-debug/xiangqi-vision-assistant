@@ -1,72 +1,65 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>象棋视觉助手</title>
-<link rel="stylesheet" href="/static/style.css?v=2">
+<link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">象</span>
-      <div>
-        <h1>象棋视觉助手</h1>
-        <p id="subtitle">正在连接手机…</p>
+<header><div class="bar">
+  <span class="seal">象</span><h1>象棋视觉助手</h1>
+  <span id="statusPill" role="status">启动中</span>
+  <button id="resyncBtn" title="从手机画面重新识别整盘">
+    <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+    <span id="resyncText">重新识别</span>
+  </button>
+</div></header>
+<main>
+  <section class="board-area">
+    <div class="row board-head"><h2>实时棋盘</h2><span id="sideInfo">正在连接手机</span></div>
+    <div class="frame">
+      <svg id="board" viewBox="-0.57 -0.57 9.14 10.14" role="img" aria-label="当前象棋盘面"></svg>
+      <span id="overlay">正在建立盘面…</span>
+    </div>
+    <div class="row legend"><span id="legend">等待走法</span><span id="subtitle"></span></div>
+  </section>
+  <aside>
+    <section class="analysis">
+      <div class="hero">
+        <svg class="land" viewBox="0 0 300 160" preserveAspectRatio="none" aria-hidden="true">
+          <circle cx="222" cy="54" r="26" fill="#ebcc93"/>
+          <path fill="#427466" d="M15 160 103 116 121 118 172 77 186 85 208 64 237 90 275 67 300 85V160"/>
+          <path fill="#729282" d="M60 160 154 111 182 116 261 51 272 59 300 29V160"/>
+          <path fill="#345f52" d="M52 160 153 131 182 132 244 95 257 98 300 72V160"/>
+          <path fill="#204b41" d="M140 160 235 135 300 99V160"/>
+          <path d="M140 51q7 -1 10 4q3 -7 11 -8M117 61q5 -1 8 3q1 -5 8 -6" fill="none" stroke="#f3dfb1" stroke-width="1.5"/>
+        </svg>
+        <h2><svg viewBox="0 0 24 24"><path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z"/></svg>最佳走法</h2>
+        <button id="moveMain" disabled>—</button>
+        <div id="moveSub">等待盘面建立</div>
       </div>
-    </div>
-    <div class="top-actions">
-      <button id="resyncBtn" class="btn" title="发现界面棋盘与实际不符时点这里，重新识别整盘">重新识别</button>
-      <div class="status-pill" id="statusPill">启动中</div>
-    </div>
-  </header>
-
-  <main>
-    <section class="board-area">
-      <svg id="board" viewBox="-0.7 -0.7 9.4 10.4" preserveAspectRatio="xMidYMid meet"></svg>
-      <div class="board-legend">
-        <span class="dot green"></span>建议落点
-        <span class="spacer"></span>
-        <span id="sideInfo">—</span>
+      <section id="candidateSection" hidden>
+        <div class="row"><h2>候选走法</h2><small>点击预览</small></div>
+        <div id="candidateList"></div>
+      </section>
+      <section class="eval">
+        <div class="row"><h2 id="evalLabel">局面评估</h2><strong id="evalValue">—</strong></div>
+        <div class="track"><div id="evalFill"></div></div>
+        <div class="row scale"><span>劣势</span><span>均势</span><span>优势</span></div>
+      </section>
+    </section>
+    <section class="records">
+      <div class="row"><h2><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>最近走子</h2>
+        <div><b id="lastMove">—</b><small id="lastMoveMeta"></small></div>
+      </div>
+      <div class="row"><h2><svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>手机画面</h2>
+        <a id="shotLink" target="_blank" rel="noopener" title="查看最佳走法原图"><img id="shot" alt="">最佳走法 ↗</a>
+        <small id="shotEmpty">暂无截图</small>
       </div>
     </section>
-
-    <aside class="panel">
-      <div class="card move-card" id="moveCard">
-        <div class="card-label">最佳走法</div>
-        <div class="move-main" id="moveMain">—</div>
-        <div class="move-sub" id="moveSub">等待盘面建立</div>
-      </div>
-
-      <div class="card eval-card">
-        <div class="card-label">局面评估（我方视角）</div>
-        <div class="eval-value" id="evalValue">—</div>
-        <div class="eval-track"><div class="eval-fill" id="evalFill"></div></div>
-        <div class="eval-scale"><span>大劣</span><span>均势</span><span>大优</span></div>
-      </div>
-
-      <div class="card shot-card">
-        <div class="card-label">手机画面 · 箭头标注</div>
-        <a id="shotLink" href="/api/bestmove.png" target="_blank" title="点击查看大图">
-          <img id="shot" alt="最佳走法箭头图">
-        </a>
-        <div class="shot-empty" id="shotEmpty">还没有生成箭头图</div>
-      </div>
-
-      <div class="card log-card">
-        <div class="card-label">最近走子</div>
-        <div class="log-line" id="lastMove">—</div>
-        <div class="log-meta" id="lastMoveMeta"></div>
-      </div>
-
-      <div class="card hint-card" id="hintCard">
-        <div class="card-label">提示</div>
-        <div class="hint-text" id="hintText">程序会自动识别棋盘与走子，轮到你时给出建议。</div>
-      </div>
-    </aside>
-  </main>
-</div>
-<script src="/static/app.js?v=5"></script>
-</body>
-</html>
+    <div id="hintText" role="status"></div>
+  </aside>
+</main>
+<script src="/static/app.js?v=8"></script>
+</body></html>

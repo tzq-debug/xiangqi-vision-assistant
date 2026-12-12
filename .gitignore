@@ -32,3 +32,5 @@ templates_old_bg/
 templates_new/
 shot_*.png
 recognized_overlay.png
+*_check.png
+wood_*.png

@@ -108,24 +108,28 @@ def occupancy_threshold(values, tol=OCCUPANCY_TOL):
     return t + tol
 
 
-def warmth_map(rect, cell, margin, frac=OCCUPANCY_FRAC):
-    """格中心区域的暖度（R−B 中位数）。
+def warmth_map(rect, cell, margin, r_in=0.30, r_out=0.42):
+    """圆盘上「字外那一圈」的暖度（R−B 中位数）。
 
-    换皮肤时亮度这一路会整条失效：木黄棋盘配白盘棋子时「有子比空位亮」，
-    换成青灰棋盘配暖木牌棋子后两者亮度几乎重叠（166 vs 164，分离度 −38），
-    而 R−B 是 96 vs 14（+44）。所以两个特征都算，谁分得开用谁。
+    不能用中心小方块：笔画粗的棋子（象/將/馬）会把中心填满，中位色变成黑色
+    （R≈B），暖度掉到 40 多，被判成空——实测就是「黑方局少两个象」的成因。
+    改采字外那一圈后，底部九个棋子暖度 88~93、空位 10~18，分离度 70。
     """
-    k = max(3, int(cell * frac))
+    k = max(4, int(cell * r_out))
     out = np.empty((RANKS, FILES), dtype=np.float64)
+    disk = np.zeros((2 * k, 2 * k), np.uint8)
+    cv2.circle(disk, (k, k), int(cell * r_out), 255, -1)
+    cv2.circle(disk, (k, k), int(cell * r_in), 0, -1)
+    m = disk > 0
     for r in range(RANKS):
         for f in range(FILES):
-            x = margin + f * cell
-            y = margin + r * cell
-            patch = rect[int(y) - k : int(y) + k, int(x) - k : int(x) + k]
-            if patch.size == 0:
+            x = int(margin + f * cell)
+            y = int(margin + r * cell)
+            patch = rect[y - k : y + k, x - k : x + k]
+            if patch.shape[0] != 2 * k or patch.shape[1] != 2 * k:
                 out[r, f] = 0.0
                 continue
-            b, _, rr = [float(np.median(patch[:, :, i])) for i in range(3)]
+            b, _, rr = [float(np.median(patch[:, :, i][m])) for i in range(3)]
             out[r, f] = rr - b
     return out
 

@@ -2,7 +2,7 @@
   "hdc_path": "hdc",
   "player_side": "bottom",
   "poll_interval": 0.4,
-  "movetime_ms": 3000,
+  "movetime_ms": 1200,
   "engine_path": "engine/pikafish.exe",
   "remote_path": "/data/local/tmp/xq.png",
   "local_path": "screenshot.png",

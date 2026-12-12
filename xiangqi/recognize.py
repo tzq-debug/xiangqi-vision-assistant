@@ -40,6 +40,9 @@ RED_INK_MIN = 60.0
 INK_CROP_FRAC = 0.65
 
 GHOST_MAX_SCORE = 0.20
+
+# 将帅补全的最低模板分（尺度同 MATCH_THRESHOLD，别写死成 0.65）
+KING_MIN_SCORE = 0.25
 # 超量棋子要「改判」而不是删掉时，次选分必须够高：真棋子错认时次选通常 0.8+，
 # 落点光点那种假棋子次选分很低，仍应直接清掉。
 REBALANCE_MIN_SCORE = 0.35
@@ -85,7 +88,7 @@ def _prep(img):
     return cv2.GaussianBlur(img, (5, 5), 0)
 
 
-def _scores(window, templates, cell):
+def _scores(window, templates, cell, *, prepared=False):
     """返回 ({字符: 匹配分}, 圆心是否暖色)。
 
     window 比一格略大（见 SEARCH_PAD_FRAC），缩放到「一格 = TEMPLATE_SIZE」
@@ -102,7 +105,7 @@ def _scores(window, templates, cell):
     small = _crop_ink(_prep(cv2.resize(window, (size, size))))
     out = {}
     for ch, tmpl in templates.items():
-        res = cv2.matchTemplate(small, _crop_ink(_prep(tmpl)), cv2.TM_CCOEFF_NORMED)
+        res = cv2.matchTemplate(small, tmpl if prepared else _crop_ink(_prep(tmpl)), cv2.TM_CCOEFF_NORMED)
         out[ch] = float(res.max())
     return out, warm
 
@@ -212,6 +215,7 @@ def recognize_board(rectified, templates, cell, margin, repair=True):
     # 模板匹配遇到邻格棋子容易蹭出高分而凭空造子（实测空位被认成炮），
     # 亮度判定则与字母/皮肤无关，两道判据合起来才稳。
     occ = occupancy_map(rectified, cell, margin)
+    prepared = {ch: _crop_ink(_prep(t)) for ch, t in templates.items()}
     for r in range(RANKS):
         row = ""
         for f in range(FILES):
@@ -226,7 +230,7 @@ def recognize_board(rectified, templates, cell, margin, repair=True):
                 confidences.append(0.0)
                 score_maps.append({})
                 continue
-            scores, warm = _scores(window, templates, cell)
+            scores, warm = _scores(window, prepared, cell, prepared=True)
             ch, conf = _decide(scores, warm)
             if ch == " " and scores:
                 # 占空图说有子，但模板也说不出是什么子 → 只有当「最高分还像样」
@@ -365,7 +369,9 @@ def _ensure_kings(rows, occ, score_maps):
                 sc = (score_maps[idx] or {}).get(king, 0.0) if idx < len(score_maps) else 0.0
                 if best is None or sc > best[0]:
                     best = (sc, r, f)
-        if best and best[0] >= 0.65:
+        # 门槛要跟着匹配尺度走：只比中心文字后，真棋子落在 0.2~0.5，
+        # 原来写死的 0.65 会让补全永远不触发（黑方局将/象缺失就是这么来的）。
+        if best and best[0] >= KING_MIN_SCORE:
             grid[best[1]][best[2]] = king
     return ["".join(row) for row in grid]
 

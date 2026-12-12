@@ -51,7 +51,7 @@ def parse_score(line):
 
 
 class PikafishEngine:
-    def __init__(self, engine_path, threads=1, hash_mb=16):
+    def __init__(self, engine_path, threads=1, hash_mb=16, *, multipv=1):
         # 允许传单个可执行文件路径或 [可执行文件, 参数...]
         if isinstance(engine_path, str):
             engine_path = [engine_path]
@@ -61,6 +61,7 @@ class PikafishEngine:
         # 多线程把同样 5 秒推到更深，结论明显稳定（24 核机器上 3/3 一致）。
         self.threads = int(threads or 1)
         self.hash_mb = int(hash_mb or 16)
+        self.multipv = multipv
         self.proc = None
         self.lock = threading.Lock()
 
@@ -85,6 +86,8 @@ class PikafishEngine:
             self._send(f"setoption name Threads value {self.threads}")
         if self.hash_mb:
             self._send(f"setoption name Hash value {self.hash_mb}")
+        if self.multipv > 1:
+            self._send(f"setoption name MultiPV value {self.multipv}")
         self._send("isready")
         self._read_until("readyok")
 
@@ -118,20 +121,57 @@ class PikafishEngine:
         with self.lock:
             self._send(f"go movetime {movetime_ms}")
             bestmove = None
-            score = None
+            legacy_score = None
+            iterations = {}
             for line in self.proc.stdout:
                 s = line.strip()
                 if s.startswith("bestmove"):
                     bestmove = parse_bestmove(s)
                     break
-                sc = parse_score(s)
-                if sc is not None:
-                    score = sc
+                parts = s.split()
+                if parts[:2] != ["info", "depth"]:
+                    continue
+                if "lowerbound" in parts or "upperbound" in parts:
+                    continue
+                try:
+                    score = parse_score(s)
+                    if score is None:
+                        continue
+                    if "pv" not in parts:
+                        if "multipv" not in parts:
+                            legacy_score = score
+                        continue
+                    depth = int(parts[2])
+                    rank = int(parts[parts.index("multipv") + 1]) if "multipv" in parts else 1
+                    move = parts[parts.index("pv") + 1]
+                except (ValueError, IndexError):
+                    continue
+                if 1 <= rank <= self.multipv:
+                    iterations.setdefault(depth, {})[rank] = {"move": move, "score": score}
             if bestmove is None:
                 # 输出流提前结束 = 引擎进程死了。必须抛异常，让调用方重启，
                 # 否则会一直「没有最佳走法」而永远不恢复。
                 raise EngineError("引擎未返回 bestmove（进程可能已崩溃）")
-            return {"bestmove": bestmove, "score": score}
+            score = legacy_score if not iterations else None
+            candidates = []
+            # 只对照同一深度的评估。搜索截止时，最深的一轮可能只输出了首选。
+            for depth in sorted(iterations, reverse=True):
+                lines = iterations[depth]
+                best = lines.get(1)
+                if not best or best["move"] != bestmove:
+                    continue
+                moves = []
+                seen = {bestmove}
+                for rank in sorted(lines):
+                    line = lines[rank]
+                    if line["move"] not in seen:
+                        moves.append(line)
+                        seen.add(line["move"])
+                if score is None or len(moves) > len(candidates):
+                    score, candidates = best["score"], moves
+                if len(candidates) == self.multipv - 1:
+                    break
+            return {"bestmove": bestmove, "score": score, "candidates": candidates}
 
     def quit(self):
         if self.proc:

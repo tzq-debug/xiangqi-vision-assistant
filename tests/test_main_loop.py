@@ -9,6 +9,8 @@
 
 import json
 import os
+import threading
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -114,7 +116,7 @@ def templates_dir(tmp_path):
     return target
 
 
-def _run(cfg_path, grab, engine, tmpdir, iterations):
+def _run(cfg_path, grab, engine, tmpdir, iterations, **kwargs):
     return main(
         cfg_path,
         max_iterations=iterations,
@@ -122,6 +124,7 @@ def _run(cfg_path, grab, engine, tmpdir, iterations):
         sleep=lambda _s: None,
         engine_factory=lambda: engine,
         out_path=str(tmpdir / "bestmove.png"),
+        **kwargs,
     )
 
 
@@ -173,6 +176,34 @@ def test_screenshot_failure_does_not_kill_loop(templates_dir, tmp_path):
     assert summary["board"] is not None
 
 
+def test_poll_interval_includes_capture_time(templates_dir, tmp_path, monkeypatch):
+    import xiangqi.main as main_module
+
+    cfg = _config(tmp_path, poll_interval=0.4)
+    frame = _render(tmp_path, "f0.png", STARTING_BOARD)
+    capture_times = iter([0.15, 0.45, 0.15])
+    clock = 0.0
+    sleeps = []
+
+    def grab():
+        nonlocal clock
+        clock += next(capture_times)
+        return frame
+
+    def sleep(seconds):
+        nonlocal clock
+        sleeps.append(seconds)
+        clock += seconds
+
+    fake_time = Mock(wraps=main_module.time)
+    fake_time.monotonic.side_effect = lambda: clock
+    monkeypatch.setattr(main_module, "time", fake_time)
+    main(cfg, grab=grab, sleep=sleep, engine_factory=FakeEngine,
+         max_iterations=3, out_path=str(tmp_path / "bestmove.png"))
+
+    assert sleeps == pytest.approx([0.25])
+
+
 def test_unreadable_screenshot_is_skipped(templates_dir, tmp_path):
     """截图文件损坏/为空时跳过该帧，不能拿旧图继续算。"""
     cfg = _config(tmp_path, templates_dir)
@@ -196,6 +227,88 @@ def test_engine_crash_is_retried(templates_dir, tmp_path):
 
 
 # ---------------------------------------------------------------- 死锁自愈
+
+def test_engine_failure_recovers_on_unchanged_board(templates_dir, tmp_path):
+    cfg = _config(tmp_path)
+    frame = _render(tmp_path, "f0.png", STARTING_BOARD)
+    engine = FakeEngine(fail_times=2)
+    states = []
+    summary = _run(cfg, ScriptedGrab([frame]), engine, tmp_path, iterations=4,
+                   on_state=states.append)
+
+    assert summary["searches"] == 2
+    assert len(set(engine.fens)) == 1
+    assert any(s["status"] == "frozen" and s["move"] is None for s in states)
+    assert states[-1]["move"]["uci"] == engine.bestmove
+
+
+def test_only_distinct_legal_candidates_reach_web_state(templates_dir, tmp_path):
+    class CandidateEngine(FakeEngine):
+        def search(self, movetime_ms):
+            result = super().search(movetime_ms)
+            result["candidates"] = [
+                {"move": "b2e2", "score": 42},
+                {"move": "b7c7", "score": 38},
+                {"move": "h2e2", "score": 31},
+                {"move": "h2e2", "score": 30},
+                {"move": "g3g4", "score": 18},
+            ]
+            return result
+
+    cfg = _config(tmp_path)
+    frame = _render(tmp_path, "f0.png", STARTING_BOARD)
+    states = []
+    _run(cfg, ScriptedGrab([frame]), CandidateEngine(), tmp_path, iterations=3,
+         on_state=states.append)
+
+    best = states[-1]["move"]
+    assert best["uci"] == "b2e2"
+    assert [(move["uci"], move["score"]) for move in best["candidates"]] == [
+        ("h2e2", 31), ("g3g4", 18),
+    ]
+    assert best["candidates"][0]["to"] == [7, 4]
+    assert best["shot_frame"] is not None
+
+
+def test_capture_interruption_hides_and_refreshes_suggestion(templates_dir, tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    frame = _render(tmp_path, "f0.png", STARTING_BOARD)
+    monkeypatch.setattr(capture, "device_connected", lambda _path: False)
+    states = []
+    calls = 0
+
+    def grab():
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise capture.CaptureError("device offline")
+        return frame
+
+    summary = _run(cfg, grab, FakeEngine(), tmp_path, iterations=5, on_state=states.append)
+
+    assert summary["searches"] == 2
+    assert any(s["status"] == "capture_error" and s["move"] is None for s in states)
+    assert {s["move"]["shot_frame"] for s in states if s["move"]} == {2, 4}
+
+
+def test_manual_resync_recalculates_unchanged_board(templates_dir, tmp_path):
+    cfg = _config(tmp_path)
+    frame = _render(tmp_path, "f0.png", STARTING_BOARD)
+    request = threading.Event()
+    states = []
+
+    def on_state(state):
+        states.append(state)
+        if state["frames"] == 2 and state["move"]:
+            request.set()
+
+    summary = _run(cfg, ScriptedGrab([frame]), FakeEngine(), tmp_path, iterations=5,
+                   on_state=on_state, resync_event=request)
+
+    assert summary["searches"] == 2
+    assert any(s["status"] == "starting" and not s["board"] and s["move"] is None for s in states)
+    assert {s["move"]["shot_frame"] for s in states if s["move"]} == {2, 4}
+
 
 def test_residue_scene_resyncs_instead_of_hanging(templates_dir, tmp_path):
     """main_log.txt 的死锁：来源格残影 + 无法配成合法走子的变化。
@@ -434,3 +547,35 @@ def test_orientation_midgame_uses_king_rows(templates_dir):
     assert matches < 85, "中局不该被判成开局"
     assert flip is True, "屏幕上第 0 行是红帅 → 红方在上"
     assert "K" in std[9], "换算成标准坐标后，红帅应在最后一行（红方底线）"
+
+
+@pytest.mark.parametrize("timer_changes,expected_grabs", [(True, 2), (False, 3)])
+def test_rebuild_reuses_timer_frames(templates_dir, tmp_path, timer_changes, expected_grabs):
+    """真实补帧分支：计时器变化时提前结束，静止时不再单独抓第四帧。"""
+    board = synth.apply_move_std(STARTING_BOARD, ((6, 0), (5, 0)))
+    board = synth.apply_move_std(board, ((3, 0), (4, 0)))
+    path = _render(tmp_path, "mid.png", board)
+    img = cv2.imread(path)
+    cfg = _config(tmp_path, screen_size=list(img.shape[1::-1]),
+                  timer_regions={"opponent": [0, 0, 8, 8], "self": [10, 0, 8, 8]})
+    if timer_changes:
+        img[:8, :8] ^= 255
+    second = str(tmp_path / "second.png")
+    assert cv2.imwrite(second, img)
+    grab = ScriptedGrab([path, second])
+    states = []
+
+    class Established(BaseException):
+        pass
+
+    def stop_on_board(state):
+        if state["board"]:
+            states.append(state)
+            raise Established()
+
+    with pytest.raises(Established):
+        main(cfg, grab=grab, engine_factory=FakeEngine, sleep=lambda _: None,
+             on_state=stop_on_board, out_path=str(tmp_path / "best.png"))
+    assert grab.calls == expected_grabs
+    assert states[0]["board"] == list(board)
+    assert (states[0]["side"] != states[0]["my_side"]) == timer_changes

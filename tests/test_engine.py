@@ -1,5 +1,6 @@
 import sys
 import os
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -38,6 +39,28 @@ def test_engine_accepts_plain_string_path():
     assert eng.engine_path == [sys.executable]
     eng2 = PikafishEngine([sys.executable, fake])
     assert eng2.engine_path == [sys.executable, fake]
+
+
+def test_multipv_uses_comparable_scores_for_final_bestmove(monkeypatch):
+    eng = PikafishEngine("unused", multipv=3)
+    eng.proc = SimpleNamespace(stdout=[
+        "info depth 17 multipv 1 score cp 31 pv b2e2",
+        "info depth 17 multipv 2 score cp 22 pv h2e2",
+        "info depth 17 multipv 3 score cp 18 pv g3g4",
+        "info depth 18 multipv 1 score cp 32 pv b2e2",
+        "info depth 18 multipv 2 score cp 25 upperbound pv c3c4",
+        "info depth 19 multipv 1 score cp 36 pv h2e2",
+        "info depth 19 multipv 2 score cp 21 pv b2e2",
+        "info depth 19 multipv 3 score cp 19 pv g3g4",
+        "bestmove b2e2 ponder b7e7",
+    ])
+    monkeypatch.setattr(eng, "_send", lambda _command: None)
+
+    assert eng.search(1200) == {
+        "bestmove": "b2e2",
+        "score": 31,
+        "candidates": [{"move": "h2e2", "score": 22}, {"move": "g3g4", "score": 18}],
+    }
 
 
 def test_search_raises_when_engine_dies():

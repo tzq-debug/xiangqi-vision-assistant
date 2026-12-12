@@ -10,6 +10,7 @@ Pikafish 引擎，浏览器和云端都碰不到这两样。所以后端跑在�
 import os
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -52,10 +53,11 @@ def _monitor():
     os.chdir(ROOT)          # main() 用的都是相对项目根的路径
     try:
         main(on_state=_on_state, resync_event=_resync_event)
-    except Exception as e:  # noqa: BLE001 - 异常要显示到界面上，不能静默
+    except (Exception, SystemExit) as e:  # 配置和引擎启动失败也要反馈给页面
         global STATE
         with _state_lock:
-            STATE = dict(STATE, status="error", message=f"监控异常：{e}", move=None)
+            STATE = dict(STATE, status="error", message=f"监控异常：{e}", move=None,
+                         updated_at=time.time())
 
 
 app = FastAPI(title="象棋视觉助手")
@@ -69,7 +71,11 @@ def _startup():
 @app.get("/api/state")
 def api_state():
     with _state_lock:
-        return JSONResponse(STATE)
+        state = STATE
+        if _resync_event.is_set() and state["status"] not in ("error", "capture_error"):
+            state = dict(state, status="starting", message="等待下一张截图，准备重新识别…",
+                         board=[], side=None, move=None, last_move=None)
+        return JSONResponse(state)
 
 
 @app.post("/api/resync")
@@ -82,6 +88,11 @@ def api_resync():
 @app.get("/api/bestmove.png")
 def api_bestmove():
     """原始箭头图（叠在手机截图上的那张），供「截图模式」查看。"""
+    with _state_lock:
+        move = STATE["move"]
+        if (_resync_event.is_set() or not move or move.get("shot_frame") is None
+                or time.time() - STATE["updated_at"] > 15):
+            return JSONResponse({"error": "当前没有建议截图"}, status_code=404)
     p = ROOT / "bestmove.png"
     if not p.exists():
         return JSONResponse({"error": "还没有生成"}, status_code=404)
@@ -111,7 +122,6 @@ app.mount("/static", _NoCacheStatic(directory=str(STATIC)), name="static")
 
 
 def _open_browser_later():
-    import time
     time.sleep(1.2)
     try:
         webbrowser.open(f"http://{HOST}:{PORT}/")

@@ -10,7 +10,7 @@
 
 用法：
     python -m xiangqi.main [--config config.json] [--interval 0.4]
-                           [--show] [--debug] [--movetime 3000]
+                           [--show] [--debug] [--movetime 1200]
 
 我方是谁（config 的两种写法，player_side 优先）：
     "player_side": "bottom"  截屏下方是我方（默认；JJ象棋 自己的棋子在下方）
@@ -220,6 +220,17 @@ def side_names(side):
     return "红" if side == "w" else "黑"
 
 
+def describe_engine_move(board, move, score):
+    (fr, ff), (tr, tf) = parse_move(move)
+    try:
+        chinese = move_to_chinese(board, fr, ff, tr, tf)
+    except Exception:  # noqa: BLE001 - 记谱失败时仍显示坐标走法
+        chinese = move
+    return {"from": [fr, ff], "to": [tr, tf], "uci": move,
+            "chinese": chinese, "score": score, "score_text": str(_score_text(score))}
+
+
+
 def resolve_my_side(cfg, flip):
     """确定「我方」是红(w)还是黑(b)。
 
@@ -307,6 +318,15 @@ def detect_first_mover(cfg, img, grab_fn, my_side, settle_s=1.2):
     if img2 is None or img2.shape[:2] != img.shape[:2]:
         return None
 
+    return _timer_side(cfg, img, img2, my_side)
+
+
+def _timer_side(cfg, img, img2, my_side):
+    regions = cfg.get("timer_regions") or {}
+    self_reg, opp_reg = regions.get("self"), regions.get("opponent")
+    ref = cfg.get("screen_size")
+    if not (self_reg and opp_reg and ref):
+        return None
     h, w = img.shape[:2]
     sx, sy = w / float(ref[0]), h / float(ref[1])
 
@@ -351,7 +371,7 @@ def main(
 
     # 供 Web/UI 层订阅的运行状态（on_state 回调，每帧变化时推一次）
     state = {
-        "status": "starting",        # starting/waiting/ready/frozen/error
+        "status": "starting",
         "message": "正在建立盘面…",
         "board": [],
         "side": None,                # 轮到哪方走 w/b
@@ -379,6 +399,7 @@ def main(
 
 
     cfg = resolve_paths(validate_config(load_config(config_path)), config_path)
+    wait_frame = sleep or (resync_event.wait if resync_event is not None else time.sleep)
     sleep = sleep or time.sleep
     grab = grab or _default_grab(cfg)
 
@@ -391,6 +412,7 @@ def main(
                 cfg["engine_path"],
                 cfg.get("engine_threads", 1),
                 cfg.get("engine_hash_mb", 16),
+                multipv=3,
             )))()
             engine.start()
             break
@@ -413,7 +435,7 @@ def main(
     # 我方颜色要等启动时判定出屏幕方向（flip）后才能确定，见 resolve_my_side
     my_side = None
     interval = float(cfg.get("poll_interval", 0.4) if interval is None else interval)
-    movetime_ms = int(cfg.get("movetime_ms", 3000) if movetime_ms is None else movetime_ms)
+    movetime_ms = int(cfg.get("movetime_ms", 1200) if movetime_ms is None else movetime_ms)
     view = None
     if show:
         try:
@@ -444,13 +466,19 @@ def main(
     grid_refined = False
     grid_next_retry = 0      # 精修失败后，下次允许重试的帧号
     last_fen = None
-    last_move_at = None   # 最近一次识别到走子的时刻，用于统计「走完到出建议」的延迟
+    last_move_at = None   # 最近一次识别到走子的时刻，用于统计识别后的出建议耗时
+    frame_started_at = None
     iterations = 0
     try:
         while True:
             if max_iterations is not None and iterations >= max_iterations:
                 summary["quit_reason"] = "max_iterations"
                 break
+            if frame_started_at is not None:
+                remaining = interval - (time.monotonic() - frame_started_at)
+                if remaining > 0:
+                    wait_frame(remaining)
+            frame_started_at = time.monotonic()
             iterations += 1
             summary["frames"] = iterations
             guard.tick()
@@ -461,25 +489,32 @@ def main(
                 img = _read_image(local)
                 if img is None:
                     print(f"读取截图失败: {local}（设备是否还在录屏/截图？）")
+                    last_fen = None
+                    push(status="capture_error", message="截图无法读取，正在重新抓取…", move=None)
                     sleep(interval)
                     continue
             except capture.CaptureError as e:
                 print(f"截屏失败: {e}")
+                last_fen = None
+                push(status="capture_error", message="手机截图采集失败，正在重试…", move=None)
                 if not capture.device_connected(cfg["hdc_path"]):
                     print("提示：hdc 看不到设备，请检查 USB 连接与调试授权。")
                 sleep(interval)
                 continue
 
+            captured_at = time.monotonic()
             # ---- 人工请求重新识别（界面上点了「重新识别」按钮）----
             # 程序自己判断不出来的偏差，人来兜底最快：抛掉当前盘面与追踪状态，
             # 下一帧按「重新建盘」的流程整体重识别一遍。
             if resync_event is not None and resync_event.is_set():
-                resync_event.clear()
                 tracker = None
-                push(status="starting", message="正在重新识别盘面…")
+                last_fen = None
+                last_move_at = None
+                push(status="starting", message="正在重新识别盘面…", board=[],
+                     side=None, move=None, last_move=None)
+                resync_event.clear()
                 print(f"[{_clock()}] 收到界面请求：重新识别盘面")
-                # 不 sleep/continue：本帧的截图已经抓好，直接落到下面的建盘流程，
-                # 省掉一整帧（hdc 抓图约 0.35s + interval 0.4s ≈ 0.75s）。
+                # 本帧截图已就绪，直接进入建盘流程。
 
             # ---- 矫正（首帧尝试网格精修：标定四角往往含棋盘外框，
             #      比真实交叉点网格约大半格，不修则采样整体偏心）----
@@ -531,31 +566,43 @@ def main(
                         )
                         if best is None or mt > best[2]:
                             best = (s2, f2, mt, trial, r2, c2, m2)
+                            if mt == 90:
+                                break
                     std, flip, matches, corners, rect, cell, margin = best
                     corner_cache["norm"] = [[x / w, y / h] for x, y in corners]
 
-                # 多抓两帧再识别一次，取最准的：刚走过的棋子带强光晕，单帧会把
-                # 「俥」认成「仕」（实测该格所有模板分都掉到 0.5x、彼此只差 0.03），
-                # 而光晕一两帧后就消失，换帧往往直接对。
-                # 测试用固定帧序列（max_iterations 非空），多抓会打乱脚本帧
-                # 只在「有盘面但没对全」时抓帧（88 > matches > 20）。棋子太少说明
-                # 不在对局或已是残局，抓帧也救不了，白等 1 秒。
-                for _try in range(2 if (max_iterations is None and 20 < matches < 88) else 0):
-                    sleep(0.5)
-                    img_more = _read_image(grab())
-                    if img_more is None or img_more.shape[:2] != img.shape[:2]:
-                        break
-                    hm, wm = img_more.shape[:2]
-                    cs = [list(p_) for p_ in corners]
-                    if (wm, hm) != tuple(corner_size):
-                        cs = scale_corners(cs, corner_size, (wm, hm))
-                    r3, c3, m3 = rectify(img_more, cs)
-                    s3, f3, mt3 = detect_orientation(
-                        r3, templates, c3, m3, prefer_flip=cfg.get("flip_board")
-                    )
-                    if mt3 > matches:
-                        std, flip, matches = s3, f3, mt3
-                        rect, cell, margin = r3, c3, m3
+                # 补帧同时检查棋子光晕和头像计时器。按首帧时间安排采样，
+                # 识别耗时计入等待；计时器已跳且两次盘面一致就提前结束。
+                side0 = str(cfg.get("start_side") or "").strip().lower()
+                if side0 not in ("w", "b"):
+                    side0 = "w" if matches == 90 else None
+                first_img = img
+                retry_board = max_iterations is None and 20 < matches < 88
+                timer_sampled = False
+                if retry_board:
+                    for deadline in (0.30, 1.15):
+                        sleep(max(0, deadline - (time.monotonic() - captured_at)))
+                        try:
+                            img_more = _read_image(grab())
+                        except capture.CaptureError as e:
+                            print(f"补抓截图失败: {e}")
+                            break
+                        if img_more is None or img_more.shape[:2] != first_img.shape[:2]:
+                            break
+                        r3, c3, m3 = rectify(img_more, corners)
+                        s3, f3, mt3 = detect_orientation(
+                            r3, templates, c3, m3, prefer_flip=cfg.get("flip_board")
+                        )
+                        if s3 == std and f3 == flip:
+                            timer_sampled = deadline == 1.15 and img is first_img
+                            side0 = side0 or _timer_side(
+                                cfg, img, img_more, resolve_my_side(cfg, flip)
+                            )
+                            if side0 or deadline == 1.15 or not cfg.get("timer_regions"):
+                                break
+                        elif mt3 > matches or (board_problems(std) and not board_problems(s3)):
+                            std, flip, matches = s3, f3, mt3
+                            img, rect, cell, margin = img_more, r3, c3, m3
                 # 中局与开局的匹配数会随步数自然下降（每步差 2~4 格），
                 # 只有低到「方向都判不准」的程度才值得告警。
                 # 用「棋子清点」判识别是否可信：中局本来就离开局很远（实测真机
@@ -566,12 +613,12 @@ def main(
                     guard.penalize(f"启动盘面可疑（{'；'.join(problems)}）")
                 board = [row[:] for row in std]
                 my_side = resolve_my_side(cfg, flip)
-                # 启动时轮到谁：先看谁的头像计时器在跳（自动），判不出再兜底——
+                # 非开局看谁的头像计时器在跳，判不出再兜底——
                 # 开局必然红先；中途接管时默认「轮到我方」（玩家重启程序通常
                 # 就是等着自己走）。配置里的 start_side 可强制覆盖。
-                side0 = str(cfg.get("start_side") or "").strip().lower()
-                if side0 not in ("w", "b"):
-                    side0 = detect_first_mover(cfg, img, grab, my_side)
+                if not side0 and not timer_sampled:
+                    elapsed = time.monotonic() - captured_at if img is first_img else 0
+                    side0 = detect_first_mover(cfg, img, grab, my_side, max(0, 1.15 - elapsed))
                 if side0 not in ("w", "b"):
                     # 只有「与开局完全一致」才敢断定红方还没动过。差一格就说明
                     # 已经有子离位（红先走完一步就差 2 格），此时该我方走——
@@ -581,7 +628,7 @@ def main(
                 tracker.update(rect)  # 建立基准帧
                 summary["flip"] = flip
                 summary["my_side"] = my_side
-                summary["grid_refined"] = fit is not None
+                summary["grid_refined"] = grid_refined
                 bottom_side = "b" if flip else "w"
                 where = "下方" if my_side == bottom_side else "上方"
                 if matches >= 85:
@@ -592,7 +639,7 @@ def main(
                 print(f"我方为{side_names(my_side)}方（截屏{where}）")
                 print(f"[{_clock()}] 开始记录 —— 每步走子与建议都会带时间点")
                 push(
-                    status="waiting" if tracker.side_to_move != my_side else "ready",
+                    status="waiting" if tracker.side_to_move != my_side else "thinking",
                     message=(
                         f"等待{side_names(tracker.side_to_move)}方走子"
                         if tracker.side_to_move != my_side
@@ -603,7 +650,6 @@ def main(
                 )
                 if tracker.side_to_move != my_side:
                     print(f"等待{side_names(tracker.side_to_move)}方（对方）走子…")
-                sleep(interval)
                 continue
 
             # ---- 网格精修重试 ----
@@ -614,9 +660,12 @@ def main(
                 if fit is not None:
                     corners = used
                     grid_refined = True
+                    corner_cache.clear()
+                    last_fen = None
                     print(f"网格精修补成功（修正四角: {[[round(x), round(y)] for x, y in corners]}），按新网格重建盘面。")
                     tracker = None
-                    sleep(interval)
+                    push(status="starting", message="正在按新网格重新识别盘面…",
+                         board=[], side=None, move=None, last_move=None)
                     continue
                 grid_next_retry = iterations + 15
 
@@ -625,6 +674,7 @@ def main(
             if debug:
                 print(f"[帧 {iterations}] {event.kind} {event.detail if event.kind != 'moved' else event.moves}")
 
+            last_move = state["last_move"]
             if event.kind == "moved":
                 for piece, src, dst in event.moves:
                     try:
@@ -632,18 +682,12 @@ def main(
                     except Exception:  # noqa: BLE001 - 记谱失败不影响追踪
                         chinese = "(记谱失败)"
                     print(f"[{_clock()}] 检测到走子：{chinese}  {piece} {src} -> {dst}")
-                    last_move_at = time.time()
+                    last_move_at = time.monotonic()
                     summary["moves"].append((piece, src, dst, chinese))
-                    push(last_move={"chinese": chinese, "piece": piece,
-                                    "from": list(src), "to": list(dst)})
+                    last_move = {"chinese": chinese, "piece": piece,
+                                 "from": list(src), "to": list(dst)}
                 turn = tracker.side_to_move
                 print(f"轮到{side_names(turn)}方{'（我方）' if turn == my_side else '（对方）'}")
-                push(
-                    status="ready" if turn == my_side else "waiting",
-                    message=(f"轮到我方（{side_names(my_side)}），正在算棋…"
-                             if turn == my_side else f"等待{side_names(turn)}方走子"),
-                    board=tracker.board, side=turn, move=None,
-                )
                 print_board(tracker.board)
                 # 走子后的盘面必须仍然「像一副真棋」。理论上 moved 只是把子
                 # 从 A 挪到 B，数量不会变；但实测走过一段后会出现「黑方 3 个
@@ -672,17 +716,23 @@ def main(
                 print(f"[帧 {iterations}] 纯噪声已吸收为新基准（候选 {event.detail.get('candidates')} 格）")
 
             # ---- 轮到我方且局面未算过：算棋 ----
-            if tracker.side_to_move == my_side:
+            position_state = dict(board=tracker.board, side=tracker.side_to_move, last_move=last_move)
+            if tracker.side_to_move != my_side:
+                last_fen = None
+                push(status="waiting", message=f"等待{side_names(tracker.side_to_move)}方走子",
+                     move=None, **position_state)
+            else:
                 fen = board_to_fen(tracker.board, tracker.side_to_move)
-                if fen != last_fen:
+                if not guard.ok:
+                    last_fen = None
+                    _freeze_notice(guard.reason, img, out_path, notify=push, **position_state)
+                elif fen != last_fen:
+                    push(status="thinking", message=f"轮到我方（{side_names(my_side)}），正在算棋…",
+                         move=None, **position_state)
                     if not fen_is_sane(fen):
                         last_fen = fen
-                        guard.penalize("盘面读出来不合法")
                         print(f"FEN 异常，跳过算棋: {fen}")
-                    elif not guard.ok:
-                        # 这里**不能**更新 last_fen：冷却结束后还要按同一个局面重算，
-                        # 提前吃掉 FEN 会让程序「永远」不再出声（实测用户以为卡死）。
-                        _freeze_notice(guard.reason, img, out_path, notify=push)
+                        _freeze_notice("盘面读出来不合法", img, out_path, notify=push)
                     else:
                         # ---- 出建议前独立复核 ----
                         # 追踪盘面会「静默漏子」：少一个车在规则上完全合法，
@@ -710,17 +760,15 @@ def main(
                                 _freeze_notice(
                                     f"重识别与追踪的子力不符（{'；'.join(jump)}）", img, out_path, notify=push
                                 )
-                                sleep(interval)
                                 continue
                             if jump:
                                 print(f"注意：子力跳变（{'；'.join(jump)}）反复出现，强制采纳重识别结果。")
                             mguard.clear()
                             tracker.set_board(verify, rect)   # 以重识别为准
                             guard.penalize(f"追踪盘面与重识别差 {len(diff)} 格")
-                            _freeze_notice(f"追踪盘面与重识别差 {len(diff)} 格", img, out_path, notify=push)
-                            sleep(interval)
+                            _freeze_notice(f"追踪盘面与重识别差 {len(diff)} 格", img, out_path,
+                                           notify=push, board=tracker.board, side=tracker.side_to_move)
                             continue
-                        last_fen = fen
                         result = _engine_search(engine, fen, movetime_ms)
                         summary["searches"] += 1
                         move = result.get("bestmove") if result else None
@@ -731,31 +779,44 @@ def main(
                         )
                         if reason:
                             print(f"这次不算走法：{reason}（{move}）")
+                            if result is None:
+                                _freeze_notice("引擎通信失败，下一帧重试", img, out_path, notify=push)
+                            else:
+                                last_fen = fen
+                                push(status="frozen", message=f"暂不给出建议：{reason}", move=None)
                         else:
-                            (fr, ff), (tr, tf) = parse_move(move)
-                            try:
-                                chinese = move_to_chinese(tracker.board, fr, ff, tr, tf)
-                            except Exception:  # noqa: BLE001
-                                chinese = "(记谱失败)"
-                            spend = "" if last_move_at is None else f"  [走子后 {_elapsed(time.time() - last_move_at)}]"
+                            last_fen = fen
+                            best = describe_engine_move(tracker.board, move, result.get("score"))
+                            candidates = []
+                            seen = {move}
+                            for line in result.get("candidates", []):
+                                option = line["move"]
+                                if option in seen or check_engine_move(tracker.board, tracker.side_to_move, option):
+                                    continue
+                                candidates.append(describe_engine_move(tracker.board, option, line["score"]))
+                                if len(candidates) == 2:
+                                    break
+                                seen.add(option)
+                            chinese = best["chinese"]
+                            spend = "" if last_move_at is None else f"  [识别走子后 {time.monotonic() - last_move_at:.2f}s]"
                             print(f"[{_clock()}] 我方最佳走法: {chinese}  ({move})  评估: {_score_text(result.get('score'))}{spend}")
-                            push(
-                                status="ready", message=f"建议：{chinese}",
-                                move={
-                                    "from": [fr, ff], "to": [tr, tf], "uci": move,
-                                    "chinese": chinese, "score": result.get("score"),
-                                    "score_text": str(_score_text(result.get("score"))),
-                                },
-                                board=tracker.board, side=tracker.side_to_move,
-                            )
+                            for index, candidate in enumerate(candidates, 1):
+                                print(f"  候选 {index}: {candidate['chinese']}  ({candidate['uci']})  评估: {candidate['score_text']}")
                             # 箭头画在原始截图上，标准坐标需换算成屏幕坐标
-                            sfr = tracker.to_screen(fr, ff)
-                            str_ = tracker.to_screen(tr, tf)
+                            sfr = tracker.to_screen(*best["from"])
+                            str_ = tracker.to_screen(*best["to"])
                             annotated = draw_move(img, corners, (sfr, str_))
                             try:
-                                cv2.imwrite(out_path, annotated)
+                                shot_frame = iterations if cv2.imwrite(out_path, annotated) else None
                             except Exception as e:  # noqa: BLE001
                                 print(f"写 {out_path} 失败: {e}")
+                                shot_frame = None
+                            push(
+                                status="ready", message=f"建议：{chinese}",
+                                move=dict(best, shot_frame=shot_frame, analysis_frame=iterations,
+                                          candidates=candidates),
+                                **position_state,
+                            )
                             if view is not None:
                                 try:
                                     view.update(annotated)
@@ -764,7 +825,6 @@ def main(
                                     view = None
 
             push()          # 每帧一次心跳，界面据此判断后端是否还在跑
-            sleep(interval)
     except KeyboardInterrupt:
         summary["quit_reason"] = "keyboard_interrupt"
     finally:
@@ -876,11 +936,11 @@ class MaterialGuard:
         self._count = 0
 
 
-def _freeze_notice(reason, img, out_path, notify=None):
+def _freeze_notice(reason, img, out_path, notify=None, **position_state):
     """「这帧不给建议」的统一出口：写一行原因，并把箭头图覆盖成作废样式。"""
     print(f"[{_clock()}] 暂不给出建议：{reason}，等画面稳定几帧再算。")
     if notify is not None:
-        notify(status="frozen", message=f"暂不给出建议：{reason}", move=None)
+        notify(status="frozen", message=f"暂不给出建议：{reason}", move=None, **position_state)
     try:
         cv2.imwrite(out_path, draw_void(img))
     except Exception as e:  # noqa: BLE001
@@ -900,7 +960,9 @@ def _resync_once(tracker, rect, templates, cell, margin, summary,
     这么认才强制校准——那说明基准本身就错了，再守下去只会永久卡死。
     """
     board_before_resync = [row[:] for row in tracker.board]
-    frames = tracker.recent_frames()[-3:] or [rect]
+    # 当前帧放第一位：失联期间缓存的那几帧本来就是糊的，拿它们重建只会更糊。
+    _hist = tracker.recent_frames()[-2:] if tracker.recent_frames else []
+    frames = [rect] + _hist or [rect]
     recognized, votes = majority_board(frames, templates, cell, margin)
     recognized = flip_board(recognized) if tracker.flip else recognized
     jump = material_jump(tracker.board, recognized)
@@ -917,7 +979,10 @@ def _resync_once(tracker, rect, templates, cell, margin, summary,
     if jump and mguard is not None and not mguard.confirm(jump):
         summary["resyncs"] += 1
         print(f"{reason}，但重建出的盘面子力跳变（{'；'.join(jump)}），拒绝采纳，保留原盘面。")
-        tracker.set_board(tracker.board, rect)   # 只刷新基准帧，别让同一批糊帧反复触发
+        # 注意：这里**不能**刷新基准帧。刷新之后下一次差分看起来「正常」、
+        # jump 不再触发，MaterialGuard 的计数就永远停在 2，那条「连续 3 次
+        # 强制校准」的兜底等于不存在——盘面会永久停在旧局上（实测：走完
+        # 绝杀后卡死，日志一直刷「拒绝采纳」）。
         return None
     if jump:
         print(f"注意：子力跳变（{'；'.join(jump)}）反复出现，强制校准盘面，请核对屏幕。")
@@ -966,7 +1031,7 @@ def _engine_search(engine, fen, movetime_ms):
 def _cli(argv=None):
     p = argparse.ArgumentParser(description="鸿蒙手机象棋实时识别 + 最佳走法")
     p.add_argument("--config", default="config.json", help="配置文件路径（默认 config.json）")
-    p.add_argument("--interval", type=float, default=None, help="轮询间隔秒数（覆盖 config 的 poll_interval）")
+    p.add_argument("--interval", type=float, default=None, help="两次抓屏开始之间的最短秒数（覆盖 config 的 poll_interval）")
     p.add_argument("--movetime", type=int, default=None, help="引擎思考毫秒数（覆盖 config 的 movetime_ms）")
     p.add_argument("--show", action="store_true", help="打开实时窗口（无显示环境时自动退化为只写文件）")
     p.add_argument("--debug", action="store_true", help="打印每帧追踪细节")

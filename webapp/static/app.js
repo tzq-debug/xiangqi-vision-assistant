@@ -12,11 +12,22 @@ function esc(s) { return String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<"
 /* ---------- 棋盘绘制（viewBox 单位 = 一格） ---------- */
 function boardSVG(board, move) {
   const parts = [];
-  // 底板
-  parts.push(`<rect x="-0.55" y="-0.55" width="9.1" height="10.1" rx="0.35" fill="#c9a267"/>`);
-  parts.push(`<rect x="-0.42" y="-0.42" width="8.84" height="9.84" rx="0.22" fill="none" stroke="#7a5a2c" stroke-width="0.05"/>`);
-
-  const L = "rgba(70,48,20,.62)", W = 0.028;
+  parts.push(`<defs>
+    <linearGradient id="wood" x2=".3" y2="1"><stop stop-color="#f9dfad"/><stop offset=".55" stop-color="#edc48a"/><stop offset="1" stop-color="#e7b876"/></linearGradient>
+    <radialGradient id="ivory" cx=".4" cy=".3" r=".7"><stop stop-color="#fffaf0"/><stop offset=".8" stop-color="#ffedca"/><stop offset="1" stop-color="#e0b67a"/></radialGradient>
+    </defs>
+    <rect x="-.57" y="-.57" width="9.14" height="10.14" rx=".26" fill="#925e32"/>
+    <rect x="-.52" y="-.52" width="9.04" height="10.04" rx=".22" fill="url(#wood)" stroke="#c99558" stroke-width=".045"/>
+    <rect x="-.07" y="-.07" width="8.14" height="9.14" fill="none" stroke="#815025" stroke-width=".04"/>`);
+  for (const y of [2, 3, 6, 7]) {
+    for (const x of (y === 2 || y === 7 ? [1,7] : [0,2,4,6,8])) {
+      for (const dx of [-1,1]) for (const dy of [-1,1]) {
+        if (x + dx < 0 || x + dx > 8) continue;
+        parts.push(`<path transform="translate(${x} ${y}) scale(${dx} ${dy})" d="M.07 .2V.07H.2" stroke="#80552e" stroke-width=".024" fill="none"/>`);
+      }
+    }
+  }
+  const L = "rgba(70,48,20,.62)", W = 0.021;
   // 横线 10 条
   for (let r = 0; r < 10; r++) {
     parts.push(`<line x1="0" y1="${r}" x2="8" y2="${r}" stroke="${L}" stroke-width="${W}"/>`);
@@ -37,15 +48,20 @@ function boardSVG(board, move) {
     parts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${L}" stroke-width="${W}"/>`);
   });
   // 楚河汉界
-  parts.push(`<text x="2" y="4.62" font-size="0.52" fill="rgba(70,48,20,.55)" text-anchor="middle" font-family="KaiTi,STKaiti,serif">楚 河</text>`);
-  parts.push(`<text x="6" y="4.62" font-size="0.52" fill="rgba(70,48,20,.55)" text-anchor="middle" font-family="KaiTi,STKaiti,serif">汉 界</text>`);
+  parts.push(`<text x="2" y="4.68" font-size="0.52" fill="rgba(70,48,20,.55)" text-anchor="middle" font-family="KaiTi,STKaiti,serif">楚 河</text>`);
+  parts.push(`<text x="6" y="4.68" font-size="0.52" fill="rgba(70,48,20,.55)" text-anchor="middle" font-family="KaiTi,STKaiti,serif">汉 界</text>`);
 
   // 建议箭头
   if (move && move.from && move.to) {
     const [fr, ff] = move.from, [tr, tf] = move.to;
-    parts.push(`<line x1="${ff}" y1="${fr}" x2="${tf}" y2="${tr}" stroke="#1f9d63" stroke-width="0.09" stroke-linecap="round" opacity="0.95"/>`);
-    parts.push(`<circle cx="${ff}" cy="${fr}" r="0.46" fill="none" stroke="#1f9d63" stroke-width="0.08"/>`);
-    parts.push(`<circle cx="${tf}" cy="${tr}" r="0.46" fill="none" stroke="#1f9d63" stroke-width="0.08" stroke-dasharray="0.16 0.12"/>`);
+    const distance = Math.hypot(tf - ff, tr - fr);
+    const endX = tf - (tf - ff) * 0.46 / distance;
+    const endY = tr - (tr - fr) * 0.46 / distance;
+    parts.push(`<defs><marker id="moveArrow" markerUnits="userSpaceOnUse" markerWidth="0.24" markerHeight="0.25"
+      refX="0.24" refY="0.125" orient="auto"><path d="M0 0 L0.24 0.125 L0 0.25 Z" fill="#008561"/></marker></defs>`);
+    parts.push(`<line x1="${ff}" y1="${fr}" x2="${endX}" y2="${endY}" stroke="#008561" stroke-width="0.09" marker-end="url(#moveArrow)"/>`);
+    parts.push(`<circle cx="${ff}" cy="${fr}" r="0.46" fill="none" stroke="#008561" stroke-width="0.08"/>`);
+    parts.push(`<circle cx="${tf}" cy="${tr}" r="0.46" fill="none" stroke="#008561" stroke-width="0.08" stroke-dasharray="0.16 0.12"/>`);
   }
 
   // 棋子
@@ -56,14 +72,13 @@ function boardSVG(board, move) {
         if (!ch || ch === " ") continue;
         const red = ch === ch.toUpperCase();
         const cx = f, cy = r;
-        parts.push(`<circle cx="${cx}" cy="${cy}" r="0.43" fill="#f3e7cf" stroke="${red ? "#b23a2c" : "#2a2a2a"}" stroke-width="0.045"/>`);
+        parts.push(`<circle cx="${cx}" cy="${cy + .045}" r=".445" fill="#6a411e" opacity=".55"/>`);
+        parts.push(`<circle cx="${cx}" cy="${cy}" r="0.43" fill="url(#ivory)" stroke="${red ? "#b23a2c" : "#2a2a2a"}" stroke-width="0.045"/>`);
         parts.push(`<circle cx="${cx}" cy="${cy}" r="0.36" fill="none" stroke="${red ? "rgba(178,58,44,.55)" : "rgba(42,42,42,.5)"}" stroke-width="0.022"/>`);
-        parts.push(`<text x="${cx}" y="${cy + 0.145}" font-size="0.55" text-anchor="middle" font-family="KaiTi,STKaiti,serif"
+        parts.push(`<text x="${cx}" y="${cy + 0.19}" font-size="0.55" text-anchor="middle" font-family="KaiTi,STKaiti,serif"
           fill="${red ? "#b23a2c" : "#232323"}" font-weight="700">${PIECE_CHAR[ch] || "?"}</text>`);
       }
     }
-  } else {
-    parts.push(`<text x="4" y="5" font-size="0.55" text-anchor="middle" fill="rgba(70,48,20,.6)">盘面建立中…</text>`);
   }
   return parts.join("");
 }
@@ -75,6 +90,8 @@ function setStatus(st) {
     starting: ["启动中", ""],
     waiting: ["等待对方", "waiting"],
     ready: ["轮到我方", "ready"],
+    thinking: ["正在算棋", "ready"],
+    capture_error: ["截图中断", "frozen"],
     frozen: ["暂缓建议", "frozen"],
     error: ["异常", "error"],
   };
@@ -83,8 +100,11 @@ function setStatus(st) {
   pill.className = "status-pill " + cls;
   // 带上「多久前更新」，卡住时一眼能看出来后端是停了还是只是没新数据
   const age = st.updated_at ? Math.max(0, Math.round(Date.now() / 1000 - st.updated_at)) : null;
-  el("subtitle").textContent = (st.message || "") + (age === null ? "" : `　·　${age}s 前`);
-  if (age !== null && age > 15) {
+  el("subtitle").textContent = age === null ? "" : age < 2 ? "刚刚更新" : `${age} 秒前更新`;
+  const overlay = el("overlay");
+  overlay.hidden = Boolean(st.board?.length);
+  overlay.textContent = st.status === "error" ? "连接异常" : st.status === "capture_error" ? "等待手机截图" : "正在识别棋盘…";
+  if (age !== null && age > 15 && st.status !== "error") {
     pill.textContent = "后端无响应";
     pill.className = "status-pill error";
   }
@@ -135,11 +155,16 @@ let lastShotKey = null;
 
 function renderShot(st) {
   const img = el("shot"), empty = el("shotEmpty"), link = el("shotLink");
-  const m = st.move;
-  if (!m || !m.uci) return;           // 没新建议就不动图，避免反复拉 600KB
-  const key = m.uci + "|" + m.score;
+  const key = st.move?.shot_frame ?? null;
   if (key === lastShotKey) return;
   lastShotKey = key;
+  if (key === null) {
+    img.classList.remove("ready");
+    img.removeAttribute("src");
+    link.removeAttribute("href");
+    empty.classList.remove("hide");
+    return;
+  }
   const url = "/api/bestmove.png?t=" + Date.now();
   img.src = url;
   img.classList.add("ready");
@@ -158,25 +183,90 @@ function orientForViewer(board, move, mySide) {
   };
 }
 
+let analysisKey = null;
+let selectedCandidate = null;
+let currentState = null;
+
+function renderChoices(best) {
+  const candidates = best?.candidates || [];
+  const key = best ? JSON.stringify([best.analysis_frame, best.uci, candidates]) : null;
+  const list = el("candidateList");
+  if (key !== analysisKey) {
+    analysisKey = key;
+    selectedCandidate = null;
+    list.replaceChildren(...candidates.map((candidate) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "candidate-move";
+      button.dataset.move = candidate.uci;
+      const name = document.createElement("span");
+      name.textContent = candidate.chinese;
+      const score = document.createElement("span");
+      score.className = "candidate-score";
+      score.textContent = fmtScore(candidate);
+      button.append(name, score);
+      button.addEventListener("click", () => {
+        selectedCandidate = candidate.uci;
+        render(currentState);
+      });
+      return button;
+    }));
+  }
+  el("candidateSection").hidden = candidates.length === 0;
+  const bestButton = el("moveMain");
+  bestButton.disabled = !candidates.length;
+  if (candidates.length) {
+    bestButton.setAttribute("aria-pressed", String(selectedCandidate === null));
+  } else {
+    bestButton.removeAttribute("aria-pressed");
+  }
+  for (const button of list.children) {
+    button.setAttribute("aria-pressed", String(button.dataset.move === selectedCandidate));
+  }
+  return candidates.find((candidate) => candidate.uci === selectedCandidate) || best;
+}
+
+el("moveMain").addEventListener("click", () => {
+  selectedCandidate = null;
+  render(currentState);
+});
+
 function render(st) {
+  currentState = st;
+  if (st.updated_at && Date.now() / 1000 - st.updated_at > 15) {
+    st = { ...st, move: null };
+  }
   setStatus(st);
-  const view = orientForViewer(st.board, st.move, st.my_side);
-  svg.innerHTML = boardSVG(view.board, view.move);
+  const selectedMove = renderChoices(st.move);
+  const view = orientForViewer(st.board, selectedMove, st.my_side);
+  const key = JSON.stringify([view.board, view.move?.from, view.move?.to]);
+  if (svg.dataset.position !== key) {
+    svg.innerHTML = boardSVG(view.board, view.move);
+    svg.dataset.position = key;
+  }
+  el("legend").textContent = selectedMove ? (selectedCandidate ? "候选 · " : "最佳 · ") + selectedMove.chinese : "";
+
 
   const hasMove = st.move && st.move.chinese;
   el("moveMain").textContent = hasMove ? st.move.chinese : "—";
   el("moveSub").textContent = hasMove
     ? `${st.move.uci}　评估 ${fmtScore(st.move)}`
-    : (st.status === "waiting" ? "等对方走子" : st.status === "frozen" ? "盘面待确认" : "等待建议");
+    : ({
+        waiting: "等对方走子",
+        frozen: "建议暂缓",
+        capture_error: "等待手机截图",
+        thinking: "正在算棋…",
+      }[st.status] || "等待建议");
 
-  renderEval(st.move);
+  el("evalLabel").textContent = selectedCandidate ? selectedMove.chinese + " · 我方评估" : "局面评估 · 我方";
+  renderEval(selectedMove);
   renderShot(st);
 
-  if (st.last_move && st.last_move.chinese) {
-    el("lastMove").textContent = st.last_move.chinese;
-    const p = st.last_move;
-    el("lastMoveMeta").textContent = `${p.piece || ""} ${(p.from || []).join(",")} → ${(p.to || []).join(",")}`;
-  }
+  const last = st.last_move;
+  el("lastMove").textContent = last?.chinese || "—";
+  el("lastMoveMeta").textContent = last
+    ? `${last.piece || ""} ${(last.from || []).join(",")} → ${(last.to || []).join(",")}`
+    : "";
 
   el("sideInfo").textContent = st.my_side
     ? `我方 ${SIDE_NAME[st.my_side]}　轮 ${SIDE_NAME[st.side] || "—"}`
@@ -184,38 +274,67 @@ function render(st) {
 }
 
 /* ---------- 轮询 ---------- */
-async function tick() {
+let pendingTick, fastPoll, resetTimer;
+let generation = 0;
+let posting = false;
+
+function finishReset() {
+  clearInterval(fastPoll);
+  clearTimeout(resetTimer);
+  fastPoll = null;
+  el("resyncBtn").disabled = false;
+  el("resyncText").textContent = "重新识别";
+}
+
+async function fetchState() {
+  const version = generation;
   try {
-    const res = await fetch("/api/state", { cache: "no-store" });
-    const st = await res.json();
-    render(st);
+    const res = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error("读取状态失败");
+    const state = await res.json();
+    if (version !== generation) return;
+    render(state);
+    if (fastPoll && state.status !== "starting") finishReset();
   } catch (e) {
+    if (version !== generation) return;
+    finishReset();
+    render({ status: "error", message: "后端可能已停止，请重新运行 start_web.bat" });
     el("statusPill").textContent = "连接断开";
-    el("statusPill").className = "status-pill error";
-    el("subtitle").textContent = "后端可能已停止，请重新运行 start_web.bat";
   }
+}
+
+function tick() {
+  if (posting) return;
+  if (!pendingTick) {
+    pendingTick = fetchState().finally(() => { pendingTick = null; });
+  }
+  return pendingTick;
 }
 
 // 「重新识别」：程序自己判断不出的偏差，由人点一下兜底
 el("resyncBtn").addEventListener("click", async () => {
-  const btn = el("resyncBtn");
-  btn.disabled = true;
-  const old = btn.textContent;
-  btn.textContent = "识别中…";
+  generation++;
+  posting = true;
+  el("resyncBtn").disabled = true;
+  el("resyncText").textContent = "识别中…";
+  render({ status: "starting", message: "正在重新识别盘面…" });
   try {
-    await fetch("/api/resync", { method: "POST" });
-    await new Promise((r) => setTimeout(r, 1500));
+    const res = await fetch("/api/resync", { method: "POST", signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error();
+    posting = false;
+    fastPoll = setInterval(tick, 90);
+    resetTimer = setTimeout(finishReset, 15000);
+    if (pendingTick) await pendingTick;
     await tick();
-  } catch (e) {
-    /* 忽略：下一轮轮询会显示真实状态 */
-  } finally {
-    btn.disabled = false;
-    btn.textContent = old;
+  } catch {
+    posting = false;
+    finishReset();
+    el("hintText").textContent = "重新识别请求失败，请重试。";
   }
 });
 
 tick();
-setInterval(tick, 800);
+setInterval(tick, 300);
 
 // 标签页/预览面板切到后台时浏览器会把定时器节流（可能降到一分钟一次），
 // 切回来立刻补一次，避免看起来像「卡住了」。
